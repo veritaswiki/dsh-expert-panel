@@ -2482,7 +2482,7 @@ export function apply(ctx, rawConfig = {}) {
     cmdCtx.commands.register({ name: LEGACY_COMMAND_NAME, ...definition });
   });
 
-  // Register loopback HTTP management & cross-workspace history API (/expert-panel/api/*)
+  // Register host HTTP management & history API behind Connection's trust fence.
   registerExpertPanelHttp(ctx, { config, expertChildren, manualControllers, handleCommand });
 }
 

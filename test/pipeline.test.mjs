@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 
 /* Isolate persisted settings so tests never read the developer's real config. */
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-expert-panel-test-"));
@@ -271,4 +272,91 @@ test("package.json declares the host model-selection client package", () => {
     pkg.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-model-selection"),
     "client bundle must wait for the host model-selection UI",
   );
+});
+
+test("client refreshes parent projections using the 0.2.2 sessions contract", () => {
+  let plugin;
+  const refreshed = [];
+  const registrations = [];
+  const source = fs.readFileSync(new URL("../client.js", import.meta.url), "utf8");
+  vm.runInNewContext(source, {
+    window: { __ModuleLoader__: { load({ factory }) { plugin = factory(() => ({ createElement() {} })); } } },
+  });
+  const ctx = {
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { parent: { id: "parent" } } }), subscribe: () => () => {} },
+      binding: () => undefined,
+      refreshProjections(id) { refreshed.push(id); return Promise.resolve(); },
+    },
+    effect: (fn) => fn(),
+    get: () => undefined,
+    inject() {},
+    slots: {
+      inject: (_name, fn) => fn(),
+      register(options) { registrations.push(options); return () => {}; },
+    },
+  };
+  plugin.apply(ctx);
+  assert.deepEqual(refreshed, ["parent"]);
+  assert.deepEqual(registrations.map(({ name }) => name), ["main", "sidebar.panellist"]);
+});
+
+/* Invoke the registered handler directly: no socket or server is started. */
+for (const rejection of [401, 403]) {
+  test(`HTTP trust fence returns ${rejection} before URL, body or data access`, async () => {
+    const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
+    let handler;
+    let checkedRequest;
+    const ctx = {
+      inject(deps, mount) {
+        assert.deepEqual(deps, ["webServer", "connection"]);
+        mount({
+          effect: (fn) => fn(),
+          connection: { requestRejection(req) { checkedRequest = req; return rejection; } },
+          webServer: { register(route) { handler = route.handler; return () => {}; } },
+        });
+      },
+      get() { assert.fail("rejected request must not read host data"); },
+    };
+    registerExpertPanelHttp(ctx, { config: {}, expertChildren: new Map(), manualControllers: new Map() });
+    const req = {
+      headers: {},
+      get url() { assert.fail("rejected request must not parse its URL"); },
+      get method() { assert.fail("rejected request must not dispatch an action"); },
+      [Symbol.asyncIterator]() { assert.fail("rejected request must not read its body"); },
+    };
+    let status;
+    let payload;
+    await handler(req, {
+      writeHead(code) { status = code; },
+      end(body) { payload = JSON.parse(body); },
+    });
+    assert.equal(checkedRequest, req);
+    assert.equal(status, rejection);
+    assert.equal(payload.error, rejection === 401 ? "Unauthorized" : "Forbidden");
+  });
+}
+
+test("HTTP trust fence allows an admitted request through to dispatch", async () => {
+  const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
+  let handler;
+  let checks = 0;
+  registerExpertPanelHttp({
+    inject(_deps, mount) {
+      mount({
+        effect: (fn) => fn(),
+        connection: { requestRejection() { checks += 1; return undefined; } },
+        webServer: { register(route) { handler = route.handler; return () => {}; } },
+      });
+    },
+  }, { config: {}, expertChildren: new Map(), manualControllers: new Map() });
+  let status;
+  let payload;
+  await handler({ url: "/expert-panel/api/unknown", method: "GET", headers: {} }, {
+    writeHead(code) { status = code; },
+    end(body) { payload = JSON.parse(body); },
+  });
+  assert.equal(checks, 1);
+  assert.equal(status, 404);
+  assert.equal(payload.error, "Unknown endpoint: unknown");
 });

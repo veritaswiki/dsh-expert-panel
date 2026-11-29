@@ -1,5 +1,64 @@
 # Changelog
 
+## [0.2.1] - 2026-11-29
+
+### Fixed
+
+- Release publishing now uses GitHub OIDC / npm Trusted Publishing: Node 24 plus
+  pinned npm `11.20.0` (npm requires `>=11.5.1` and Node `>=22.14.0`), no
+  `NODE_AUTH_TOKEN` / missing `NPM_TOKEN` secret. Avoid setup-node v4's token-based
+  `.npmrc` generation by moving the explicit npm registry to the publish command. Retained
+  `contents: write`, `id-token: write`, provenance,
+  tag/version verification, syntax checks and tests.
+  npm package settings must configure the trusted publisher for GitHub owner
+  `veritaswiki`, repository `dsh-expert-panel`, workflow `release.yml` (no environment),
+  with direct `npm publish` allowed.
+  Reference: https://docs.npmjs.com/trusted-publishers/ . This external trust
+  configuration and a real GitHub publish have not been verified or performed.
+- The HTTP audit found **no standalone listener** in `http-api.js` or `index.js`,
+  but did find an unguarded host `webServer.register` prefix at `/expert-panel`.
+  Inject `connection` alongside `webServer`, and return its 401/403 rejection at
+  the start of the handler, before parsing URLs, reading bodies or accessing data.
+  The installed `dsh-client-connection/lib/index.js` method `requestRejection`
+  delegates to `admit` for Host/Origin checks and authenticated live-Peer admission;
+  `dsh-host-webserver/src/index.ts` dispatches custom handlers without that check.
+- Replace the absent `sessions.refreshSubagents` call with the installed
+  `sessions.refreshProjections(sessionId)` contract, retaining parent refresh deduplication.
+
+### Verified
+
+- Inspected DSH **0.2.2-rc.5**, installed under
+  `/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/`. All six declared client
+  injections have version `0.2.2-rc.5` and built `lib/client.js` files in
+  `node_modules/@deepseek-ai/`: `dsh-client-ui-sidebar`, `dsh-client-ui-layout`,
+  `dsh-client-ui-conversation`, `dsh-client-ui-session`, `dsh-client-ui-workspace`,
+  and `dsh-client-ui-model-selection`.
+- Sidebar `src/client/index.ts` and `lib/client.js` retain `sidebar.panellist`;
+  layout `src/client/index.ts` retains the keyed `main` slot.
+  `dsh-api-session-controller/src/client/contract/sessions.ts` retains `sessions.list`,
+  `binding`, `refresh`, and `refreshProjections`; the built controller has no
+  `refreshSubagents`. Workspace `src/client/navigation.ts` retains
+  `uiWorkspace.openSession(SessionTarget)`; these symbols also remain in the bundles.
+- Model-selection `src/client/service.ts` registers `modelDirectories`;
+  `src/client/catalog.ts` and the bundle retain `catalog.store`, `load` and `refresh`.
+  The plugin's existing `modelDirectories.catalog` access still matches the JS
+  shape, but `catalog` is TypeScript-private: this is not a public API guarantee.
+
+### Changed
+
+- Version `0.2.1`; engines: Node `>=20`, DSH `>=0.2.2-rc.1 <0.3.0`.
+  Synchronized stale package-lock root version and engines; dependency records are unchanged.
+- Added handler tests for 401/403 rejection before request/data access and admitted
+  dispatch, plus a client parent-projection refresh regression test; no server is started.
+- Local syntax checks and all 20 unit tests passed; release YAML parsed successfully.
+
+### Validation limits
+
+- Compatibility above is verified by installed-build inspection. Local syntax,
+  unit-test and workflow-YAML checks do not establish a live DSH/browser integration
+  or GitHub OIDC publish. The declared rc.1 lower bound and Node 20 runtime were
+  not exercised; tests ran on local Node `v26.13.0` with npm `11.20.0`.
+
 ## [0.2.0] - 2026-11-11
 
 ### Changed

@@ -406,10 +406,10 @@ window.__ModuleLoader__.load({
           for (const summary of Object.values(byId)) {
             if (!summary || typeof summary.id !== 'string') continue;
 
-            if (!summary.parentId && !refreshedParents.has(summary.id) && typeof sessions?.refreshSubagents === 'function') {
+            if (!summary.parentId && !refreshedParents.has(summary.id) && typeof sessions?.refreshProjections === 'function') {
               refreshedParents.add(summary.id);
               try {
-                sessions.refreshSubagents(summary.id).catch(() => {});
+                sessions.refreshProjections(summary.id).catch(() => {});
               } catch {
                 /* ignore */
               }

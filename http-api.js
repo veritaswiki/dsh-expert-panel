@@ -420,12 +420,17 @@ export function registerExpertPanelHttp(ctx, { config, expertChildren, manualCon
   // Load persisted UI settings immediately on plugin activation
   loadPersistedSettings(config);
 
-  ctx.inject(["webServer"], (webCtx) => {
+  ctx.inject(["webServer", "connection"], (webCtx) => {
     webCtx.effect(() =>
       webCtx.webServer.register({
         kind: "prefix",
         path: "/expert-panel",
         handler: async (req, res) => {
+          const rejection = webCtx.connection.requestRejection(req);
+          if (rejection !== undefined) {
+            sendJson(res, rejection, { error: rejection === 401 ? "Unauthorized" : "Forbidden" });
+            return;
+          }
           const url = new URL(req.url ?? "/", "http://placeholder.invalid");
           if (!url.pathname.startsWith("/expert-panel/api/")) {
             res.writeHead(404);
