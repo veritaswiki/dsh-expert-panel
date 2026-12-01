@@ -44,11 +44,23 @@ export const Config = z.object({
   panelists: z.array(expertEntry()).default([]).description("① 独立取证专家：≥1 位并行只读诊断，各自产出独立报告"),
   reviewer: optionalExpertEntry().description("② 互审官：逐条挑刺、裁决分歧、收敛方案；留空则取第一位取证专家"),
   enableArbiter: z.boolean().default(true).description("③ 是否启用终裁定稿（关闭则只跑前两轮）"),
-  workerModel: optionalExpertEntry().description("日常主力施工模型（专家下发指派单后负责落地）；留空则不切换"),
+  workerModel: optionalExpertEntry().description("指派单回交目标（日常主力模型）；留空则不指定"),
 
   requireApproval: z.boolean().default(true).description("主力模型主动申请时是否弹审批卡片"),
-  maxStepsPerExpert: z.number().step(1).min(4).default(30).description("单次专家运行最大步数预算；到限后强制收尾交回主模型，防卡死"),
-  expertTimeoutSeconds: z.number().step(1).min(60).default(1800).description("单次专家运行有效工作时长上限（秒，不含工具执行等待）；超时自动收尾并提取阶段性结论"),
+  maxStepsPerExpert: z
+    .number()
+    .step(1)
+    .min(4)
+    .max(90)
+    .default(30)
+    .description("单次专家运行最大步数预算；到限后强制收尾交回主模型，防卡死"),
+  expertTimeoutSeconds: z
+    .number()
+    .step(1)
+    .min(60)
+    .max(3600)
+    .default(1800)
+    .description("单次专家运行有效工作时长上限（秒，不含工具执行等待）；超时自动收尾并提取阶段性结论"),
 });
 
 const TOOL_NAME = "consult_expert_panel";
@@ -127,11 +139,21 @@ function normalizeConfig(raw = {}) {
 
   // 取证为空时退回终裁专家，终裁为空时退回第一位取证专家；两者都空 = 完全未配置。
   const panelists = configuredPanelists.length > 0 ? configuredPanelists : configuredFinal ? [configuredFinal] : [];
-  const finalExpert = configuredFinal ?? panelists[0] ?? unconfiguredExpert("终裁专家");
-  const reviewer = normalizeExpert(cfg.reviewer, undefined) ?? panelists[0] ?? finalExpert;
+  // 「跟随第一位」不是一次性的复制：持久化 auto 标记，阵容变化时运行时再解析。
+  const finalAuto = cfg.finalAuto === true || !configuredFinal;
+  const reviewerAuto = cfg.reviewerAuto === true || !normalizeExpert(cfg.reviewer, undefined);
+  const firstPanelist = panelists[0];
+  const finalExpert = finalAuto
+    ? firstPanelist ?? configuredFinal ?? unconfiguredExpert("终裁专家")
+    : configuredFinal ?? firstPanelist ?? unconfiguredExpert("终裁专家");
+  const reviewer = reviewerAuto
+    ? firstPanelist ?? finalExpert
+    : normalizeExpert(cfg.reviewer, undefined) ?? firstPanelist ?? finalExpert;
 
   return {
     finalExpert,
+    finalAuto,
+    reviewerAuto,
     // 日常主力模型可以真的没有：留 undefined，界面与指派单按「未配置」渲染
     workerModel: normalizeExpert(cfg.workerModel, "日常主力"),
     panelists: panelists.length > 0 ? panelists : [finalExpert],
@@ -146,9 +168,14 @@ function normalizeConfig(raw = {}) {
     requireApproval: cfg.requireApproval !== false,
     approvalTimeoutSeconds: 240,
     maxDigestEvents: 16,
-    maxStepsPerExpert: Number.isInteger(cfg.maxStepsPerExpert) && cfg.maxStepsPerExpert >= 4 ? cfg.maxStepsPerExpert : 30,
+    maxStepsPerExpert:
+      Number.isInteger(cfg.maxStepsPerExpert) && cfg.maxStepsPerExpert >= 4 && cfg.maxStepsPerExpert <= 90
+        ? cfg.maxStepsPerExpert
+        : 30,
     expertTimeoutSeconds:
-      Number.isInteger(cfg.expertTimeoutSeconds) && cfg.expertTimeoutSeconds >= 60 ? cfg.expertTimeoutSeconds : 1800,
+      Number.isInteger(cfg.expertTimeoutSeconds) && cfg.expertTimeoutSeconds >= 60 && cfg.expertTimeoutSeconds <= 3600
+        ? cfg.expertTimeoutSeconds
+        : 1800,
   };
 }
 
@@ -337,7 +364,7 @@ function rosterSetupHint(config) {
   const ready = (config.panelists ?? []).filter((expert) => expert && expert.provider && expert.model);
   if (ready.length > 0) return null;
   return (
-    `专家团还没有配置阵容：请打开「设置 → 专家团 → 设置」，用里面那个宿主模型选择器至少选一位取证专家` +
+    `DSH 专家团还没有配置阵容：请打开「设置 → DSH 专家团 → 设置」，用宿主模型选择器至少选一位取证专家` +
     `（目录与「新会话窗口」选模型同源）；只想先看有哪些路由也可以执行 \`/${COMMAND_NAME} routes\`。仓库不预置任何默认模型。`
   );
 }
@@ -557,6 +584,7 @@ function extractChildTelemetry(meta) {
     steps: 0,
     turns: 0,
     durationMs: meta?.startedAt ? Math.max(0, Date.now() - meta.startedAt) : 0,
+    activeWorkMs: meta?.activeWorkMs ?? 0,
     totalTools: 0,
     toolCounts: {},
     filesRead: [],
@@ -567,6 +595,8 @@ function extractChildTelemetry(meta) {
     outputTokens: 0,
     cacheReadTokens: 0,
     totalTokens: 0,
+    failover: meta?.failover ?? null,
+    failoverHistory: Array.isArray(meta?.failoverHistory) ? meta.failoverHistory : meta?.failover ? [meta.failover] : [],
   };
   const session = meta?.session;
   if (!session || typeof session.snapshotEvents !== "function") return empty;
@@ -633,6 +663,7 @@ function extractChildTelemetry(meta) {
     steps,
     turns: Math.max(1, turns),
     durationMs: meta?.startedAt ? Math.max(0, Date.now() - meta.startedAt) : 0,
+    activeWorkMs: meta?.activeWorkMs ?? 0,
     totalTools,
     toolCounts,
     filesRead: [...filesRead],
@@ -643,6 +674,8 @@ function extractChildTelemetry(meta) {
     outputTokens,
     cacheReadTokens,
     totalTokens,
+    failover: meta?.failover ?? null,
+    failoverHistory: Array.isArray(meta?.failoverHistory) ? meta.failoverHistory : meta?.failover ? [meta.failover] : [],
   };
 }
 
@@ -667,7 +700,7 @@ function formatTelemetryLedger(records) {
   const rows = [
     `## 📊 专家团实际工作取证账本（不可伪造 · 源自子会话真实事件流）`,
     "",
-    `| 阶段 / 角色 | 专家模型 | 编队代号 (\`target\`) | 共享任务 | 步数 / 耗时 | Token 消耗 (总/输出) | 工具调用明细 | 实际读写文件 / 关键操作 |`,
+    `| 阶段 / 角色 | 专家模型 | 编队代号 (\`target\`) | 共享任务 | 步数 / 耗时（有效工时） | Token 消耗 (总/输出) | 工具调用明细 | 实际读写文件 / 关键操作 |`,
     `|---|---|---|---|---|---|---|---|`,
   ];
 
@@ -684,8 +717,34 @@ function formatTelemetryLedger(records) {
     const opsCell = fileOps.join("<br>") || "纯推理分析";
 
     rows.push(
-      `| ${rec.stageLabel || "会诊"} | **${rec.expert.label}**<br>\`${routeOf(rec.expert)}\` | ${rec.memberName ? `\`${rec.memberName}\`` : `\`${rec.childId.slice(0, 8)}\``} | ${rec.taskId ? `\`${rec.taskId}\`` : "—"} | ${t.steps ?? 0} 步 / ${formatDurationSec(t.durationMs)} | ${formatTokensCompact(t.totalTokens)} / ${formatTokensCompact(t.outputTokens)} | ${toolSummary} | ${opsCell} |`,
+      `| ${rec.stageLabel || "会诊"} | **${rec.expert.label}**<br>\`${routeOf(rec.expert)}\` | ${rec.memberName ? `\`${rec.memberName}\`` : `\`${rec.childId.slice(0, 8)}\``} | ${rec.taskId ? `\`${rec.taskId}\`` : "—"} | ${t.steps ?? 0} 步 / ${formatDurationSec(t.durationMs)}（${formatDurationSec(t.activeWorkMs)}） | ${formatTokensCompact(t.totalTokens)} / ${formatTokensCompact(t.outputTokens)} | ${toolSummary} | ${opsCell} |`,
     );
+  }
+
+  const failovers = [];
+  const seenFailovers = new Set();
+  for (const rec of records) {
+    const events = Array.isArray(rec.failoverHistory)
+      ? rec.failoverHistory
+      : Array.isArray(rec.telemetry?.failoverHistory)
+        ? rec.telemetry.failoverHistory
+        : rec.failover || rec.telemetry?.failover
+          ? [rec.failover || rec.telemetry.failover]
+          : [];
+    for (const fo of events) {
+      const key = `${fo.from}->${fo.to}@${fo.at || ""}`;
+      if (seenFailovers.has(key)) continue;
+      seenFailovers.add(key);
+      failovers.push(fo);
+    }
+  }
+  if (failovers.length > 0) {
+    rows.push("");
+    for (const fo of failovers) {
+      rows.push(
+        `- **路由灾备**：\`${fo.from}\` 首步无输出（${fo.reason || "error"}），已自动切换至 \`${fo.to}\` 继续。`,
+      );
+    }
   }
 
   return rows.join("\n");
@@ -715,7 +774,7 @@ function buildProblemPacket({
   }
   if (expectedDeliverable) sections.push("", `## 4. 期望专家交付的裁决重点`, expectedDeliverable);
   if (userGuidance) sections.push("", `## 5. 用户附加指示`, userGuidance);
-  if (includeDigest && sessionDigest) sections.push("", `## 7. 主会话最近交互与报错摘要`, sessionDigest);
+  if (includeDigest && sessionDigest) sections.push("", `## 6. 主会话最近交互与报错摘要`, sessionDigest);
   return sections.join("\n");
 }
 
@@ -736,14 +795,14 @@ function panelistRole(expert, isReadOnly, meta = {}) {
     `3. **前 40% 步数内必须产出一版初步结论**（哪怕标为「暂定」），确保即使后续被预算截断也能交回可用成果；`,
     `4. **不要重复读同一文件**：已读过的内容凭记忆引用行号即可。`,
     isReadOnly
-      ? `当前为【只读会诊】：硬件级禁止调用 \`write\`/\`edit\` 修改任何文件，请把算力全部用在定位根因、核查代码与给出精确方案上。`
-      : `当前为【接管模式】：你可以直接修改最核心、最棘手的关键卡点并运行验证，把大面积机械收尾工作留给主力模型。`,
+      ? `当前为【只读取证】：硬件级禁止调用 \`write\`/\`edit\` 修改任何文件，请把算力全部用在定位根因、核查代码与给出精确方案上。`
+      : `当前为【终裁模式】：你可以直接修改最核心、最棘手的关键卡点并运行验证，把大面积机械收尾工作留给主力模型。`,
     "",
     `### 输出要求（务必结构化，便于交叉审阅与汇总）`,
     `1. **根因判断**：一针见血说明问题本质（附精确文件路径与行号证据），以及主力模型此前为什么会卡住；`,
     `2. **置信度**：高 / 中 / 低，并说明已验证的事实与仍不确定的部分；`,
     `3. **修复方案 / 已落地的修改**：精确到文件路径、函数名与行号的改动要点；`,
-    `4. **需要终裁吗**：明确回答「不需要」或「需要 Argon 终裁」，并给出一句理由；`,
+    `4. **需要终裁吗**：明确回答「不需要」或「需要终裁」，并给出一句理由；`,
     `5. **风险提示与红线**：这个方案可能踩的坑与必须守住的不变量。`,
   ].join("\n");
 }
@@ -805,16 +864,33 @@ function formatDispatch({
   childIds,
   telemetryRecords,
 }) {
-  let headline = "# ⚡ 多轮评审结论与后续工作部署指派单";
+  let headline = "# ⚡ DSH 专家团 · 多轮评审结论与后续工作部署指派单";
   if (tier === "followup") {
-    headline = "# ⚡ 专家多轮追问复核结论与后续工作指派单";
+    headline = "# ⚡ DSH 专家团 · 多轮追问复核结论与后续工作指派单";
   } else if (tier === "review_no_arbiter") {
-    headline = "# ⚡ 多轮评审结论与后续工作部署指派单（① 取证 → ② 互审，终裁已关闭）";
+    headline = "# ⚡ DSH 专家团 · 多轮评审结论与后续工作部署指派单（① 取证 → ② 互审，终裁已关闭）";
   }
 
   const step4 = `4. **继续追问**：若对某位专家的细节有疑问，可直接用 \`send_message({ target: "<专家编队代号>", message: "..." })\` 或 \`${TOOL_NAME}({ followup_target: "<专家代号>", followup_question: "..." })\` 多轮追问；如需再次评审，重新申请 \`${TOOL_NAME}\` 即可（流程固定为多轮评审）。`;
 
   const ledgerBlock = formatTelemetryLedger(telemetryRecords);
+  const failovers = [];
+  const seenFailovers = new Set();
+  for (const rec of Array.isArray(telemetryRecords) ? telemetryRecords : []) {
+    const events = Array.isArray(rec.failoverHistory)
+      ? rec.failoverHistory
+      : Array.isArray(rec.telemetry?.failoverHistory)
+        ? rec.telemetry.failoverHistory
+        : rec.failover || rec.telemetry?.failover
+          ? [rec.failover || rec.telemetry.failover]
+          : [];
+    for (const fo of events) {
+      const key = `${fo.from}->${fo.to}@${fo.at || ""}`;
+      if (seenFailovers.has(key)) continue;
+      seenFailovers.add(key);
+      failovers.push(fo);
+    }
+  }
 
   return [
     headline,
@@ -829,6 +905,16 @@ function formatDispatch({
             .filter((r) => r.memberName)
             .map((r) => `\`${r.memberName}\`${r.taskId ? ` (任务 \`${r.taskId}\`)` : ""}`)
             .join("、")}`,
+        ]
+      : []),
+    ...(config.workerModel?.model
+      ? [`- **交回主力**：${config.workerModel.label}（\`${routeOf(config.workerModel)}\`）`]
+      : []),
+    ...(failovers.length > 0
+      ? [
+          `- **路由灾备**：${failovers
+            .map((fo) => `\`${fo.from}\` 首步无输出 → 已切换 \`${fo.to}\``)
+            .join("；")}`,
         ]
       : []),
     ...(userGuidance ? [`- **用户附加指示**：${userGuidance}`] : []),
@@ -878,9 +964,9 @@ function parseExpertCommand(rawInput) {
 function buildMainAgentPromptSection(config) {
   const setupHint = rosterSetupHint(config);
   return [
-    `## ⚡ 专家团（Expert Panel v5.0）分级会诊与接管机制`,
+    `## ⚡ DSH 专家团（dsh-expert-panel 0.3）多轮评审机制`,
     "",
-    `> 插件版本标记：dsh-expert-panel v5.0（UI 全量预设配置 + @/自然语言触发 + 极简一键确认 + Superagent 原地接管）`,
+    `> 插件：dsh-expert-panel · 三阶段流程 ① 独立取证 → ② 交叉互审${config.enableArbiter !== false ? " → ③ 终裁定稿" : "（终裁已关闭）"}；没有单专家 / 原地接管等旁路模式。`,
     "",
     ...(setupHint === null
       ? []
@@ -889,7 +975,7 @@ function buildMainAgentPromptSection(config) {
           `> 在用户完成配置之前，不要调用 \`${TOOL_NAME}\`，先把上面这句话转达给用户。`,
           "",
         ]),
-    `你身边有一个**多轮评审专家团**，用于处理主力模型搞不定的硬骨头。它只有一个固定流程：**① 独立取证 → ② 交叉互审${config.enableArbiter !== false ? " → ③ 终裁定稿" : ""}**，没有单专家 / 原地接管等旁路模式。${setupHint === null ? "用户已在「专家团 UI 页面」配好阵容，启动时只需点一次确认：" : "用户还没配好阵容，先把上面的提示转达给他。"}`,
+    `你身边有一个**多轮评审专家团（DSH 专家团）**，用于处理主力模型搞不定的硬骨头。它只有一个流程：**① 独立取证 → ② 交叉互审${config.enableArbiter !== false ? " → ③ 终裁定稿" : ""}**，没有单专家 / 原地接管等旁路模式。${setupHint === null ? "用户已在「DSH 专家团」设置页配好阵容，启动时只需点一次确认：" : "用户还没配好阵容，先把上面的提示转达给他。"}`,
     "",
     `### 专家团名册`,
     ...rosterLines(config).map((line) => `- ${line}`),
@@ -946,12 +1032,13 @@ export function apply(ctx, rawConfig = {}) {
     return prev;
   }
 
-  function beginRun(parentId, tier, experts) {
+  function beginRun(parentId, tier, experts, summary) {
     const runId = randomUUID().slice(0, 8);
     runs.set(runId, {
       runId,
       parentId,
       tier,
+      summary: truncateSimple(summary || "", 180),
       experts: experts.map((expert) => expert.label),
       childIds: [],
       telemetryRecords: [],
@@ -1020,6 +1107,8 @@ export function apply(ctx, rawConfig = {}) {
     taskSubject,
     taskDescription,
     incomingRelays,
+    failover,
+    failoverHistory,
   }) {
     const providerName = contextMode === "fork" ? "fork" : "spawn";
     const provider = ctx.subagents.getProvider(providerName);
@@ -1087,6 +1176,11 @@ export function apply(ctx, rawConfig = {}) {
       maxSteps,
       liveSteps: 0,
       currentTool: "",
+      activeWorkMs: 0,
+      timeBudgetLocked: false,
+      failover: failover ?? null,
+      failoverHistory: Array.isArray(failoverHistory) ? failoverHistory : failover ? [failover] : [],
+      runSummary: runs.get(runId)?.summary || "",
       status: "running",
       session: undefined,
       incomingRelays: Array.isArray(incomingRelays) ? incomingRelays : [],
@@ -1175,8 +1269,10 @@ export function apply(ctx, rawConfig = {}) {
       const budgetMs = stalledBeforeStart ? Math.max(120_000, Math.min(timeoutMs, 300_000)) : timeoutMs;
       // 时间维度软收口：当有效工作时长（不含工具等待）达到预算 70% 时，置位 timeBudgetLocked，
       // 由 ctx.tools.guard 锁定后续工具调用并强制模型在当前轮直接输出最终结论，避免被硬中断导致零正文。
+      meta.activeWorkMs = activeWorkMs;
       if (!stalledBeforeStart && activeWorkMs >= budgetMs * 0.7 && !meta.timeBudgetLocked) {
         meta.timeBudgetLocked = true;
+        meta.timeBudgetLockedAt = now;
       }
       // 真正的「卡死」判定：不在等待工具结果的前提下，连续 5 分钟无任何事件（兼顾 Argon high 深度推理耗时）。
       const overIdle = !stalledBeforeStart && toolActiveSince === 0 && idleMs > 300_000;
@@ -1234,6 +1330,9 @@ export function apply(ctx, rawConfig = {}) {
       }
     }
 
+    const finalWallMs = Date.now() - startedAt;
+    const finalToolHoldMs = toolActiveSince !== 0 ? Math.max(0, Date.now() - toolActiveSince) : 0;
+    meta.activeWorkMs = Math.max(0, finalWallMs - (toolActiveMs + finalToolHoldMs));
     const telemetry = extractChildTelemetry(meta);
     meta.lastTelemetry = telemetry;
     meta.status = settled.stopReason === "completed" ? "completed" : settled.stopReason;
@@ -1318,6 +1417,16 @@ export function apply(ctx, rawConfig = {}) {
       const candidates = config.panelists.filter((p) => p && p.provider && p.model && !sameRoute(p, expert));
       const fallback = candidates.find((p) => p.provider === expert.provider) ?? candidates[0];
       if (fallback) {
+        const failover = {
+          from: routeOf(expert),
+          to: routeOf(fallback),
+          reason: settled.stopReason,
+          at: Date.now(),
+        };
+        const sourceEvent = { ...failover, role: "source" };
+        const targetEvent = { ...failover, role: "target" };
+        meta.failoverHistory = [...(Array.isArray(meta.failoverHistory) ? meta.failoverHistory : []), sourceEvent];
+        meta.failover = sourceEvent;
         try {
           return await runExpert({
             parent,
@@ -1333,6 +1442,9 @@ export function apply(ctx, rawConfig = {}) {
             runId,
             taskId: activeTaskId,
             writeScopes,
+            incomingRelays,
+            failover: targetEvent,
+            failoverHistory: [...meta.failoverHistory, targetEvent],
           });
         } catch {
           // keep original result if fallback also fails
@@ -1378,6 +1490,8 @@ export function apply(ctx, rawConfig = {}) {
       expert,
       stopReason: settled.stopReason,
       telemetry,
+      failover: meta.failover ?? null,
+      failoverHistory: Array.isArray(meta.failoverHistory) ? meta.failoverHistory : meta.failover ? [meta.failover] : [],
     };
 
     return {
@@ -1389,6 +1503,7 @@ export function apply(ctx, rawConfig = {}) {
       expert,
       telemetry,
       telemetryRecord,
+      failover: meta.failover ?? null,
     };
   }
 
@@ -1434,6 +1549,8 @@ export function apply(ctx, rawConfig = {}) {
       meta.readOnly = readOnlyOverride;
     }
     meta.startedAt = Date.now();
+    meta.activeWorkMs = 0;
+    meta.timeBudgetLocked = false;
     meta.stageLabel = "多轮追问";
     if (meta.session) {
       meta.startSeq = meta.session.seq;
@@ -1491,6 +1608,8 @@ export function apply(ctx, rawConfig = {}) {
       expert,
       stopReason: settled.stopReason,
       telemetry,
+      failover: meta.failover ?? null,
+      failoverHistory: Array.isArray(meta.failoverHistory) ? meta.failoverHistory : meta.failover ? [meta.failover] : [],
     };
 
     return {
@@ -1898,7 +2017,7 @@ export function apply(ctx, rawConfig = {}) {
             /(专家团|专家|argon).{0,6}(会诊|接管|审核|看看|诊断|分析|处理|启动)/i.test(txt)
           ) {
             loadPersistedSettings(config);
-            return `⚡ [系统检测到用户通过 @ 或自然语言召唤专家]：用户已在最新消息中要求启动专家机制。请在本步立即调用 \`${TOOL_NAME}\` 工具（无需挑选模型或模式，系统会按「专家团 UI」配好的阵容走固定流程：① 独立取证 → ② 交叉互审${config.enableArbiter !== false ? " → ③ 终裁定稿" : ""}，并向用户弹出极简一键确认卡）！`;
+            return `⚡ [系统检测到用户通过 @ 或自然语言召唤专家]：用户已在最新消息中要求启动专家机制。请在本步立即调用 \`${TOOL_NAME}\` 工具（无需挑选模型或模式，系统会按「专家团 UI」配好的阵容走三阶段流程：① 独立取证 → ② 交叉互审${config.enableArbiter !== false ? " → ③ 终裁定稿" : ""}，并向用户弹出极简一键确认卡）！`;
           }
           break;
         }
@@ -2028,7 +2147,7 @@ export function apply(ctx, rawConfig = {}) {
         if (!question) throw new Error("多轮追问时必须提供非空的 followup_question 或 problem_summary。");
         stats.calls += 1;
         stats.followups += 1;
-        const runId = beginRun(rootAgent.id, "followup", []);
+        const runId = beginRun(rootAgent.id, "followup", [], question);
         try {
           const outcome = await runFollowupExpert({
             parent: caller,
@@ -2176,7 +2295,7 @@ export function apply(ctx, rawConfig = {}) {
       stats.calls += 1;
 
       const activePanel = selectedPanelists ?? config.panelists.slice(0, config.maxPanelists);
-      const runId = beginRun(rootAgent.id, tier, activePanel);
+      const runId = beginRun(rootAgent.id, tier, activePanel, problemSummary);
       try {
         const outcome = await runReviewPipeline({
           parent: caller,
@@ -2220,7 +2339,7 @@ export function apply(ctx, rawConfig = {}) {
       return {
         kind: "success",
         text: [
-          `⚡ 专家团 (dsh-expert-panel v5.0 · 编队/任务/通讯全链路融合)`,
+          `⚡ DSH 专家团 · dsh-expert-panel 0.3.0`,
           ``,
           `### 名册`,
           ...rosterLines(config).map((line) => `- ${line}`),
@@ -2228,7 +2347,7 @@ export function apply(ctx, rawConfig = {}) {
           ``,
           `### 策略`,
           `- ① 独立取证并行专家数：${config.maxPanelists} 位；② 交叉互审：固定开启；③ 终裁定稿：${config.enableArbiter !== false ? "开启" : "关闭"}`,
-          `- 固定流程：① 独立取证 → ② 交叉互审${config.enableArbiter !== false ? ` → ③ 终裁定稿（${config.finalExpert.label}）` : "（终裁已关闭）"}`,
+          `- 流程：① 独立取证 → ② 交叉互审${config.enableArbiter !== false ? ` → ③ 终裁定稿（${config.finalExpert.label}）` : "（终裁已关闭）"}`,
           `- 上下文模式：${config.defaultContextMode === "fork" ? "fork（继承完整历史）" : "digest（精简实时摘要）"}`,
           `- 模型主动申请审批门禁：${config.requireApproval ? "开启" : "关闭"}（超时 ${config.approvalTimeoutSeconds}s 自动取消）`,
           ``,
@@ -2247,11 +2366,10 @@ export function apply(ctx, rawConfig = {}) {
             : `- 最近运行批次：\n${recent.map((run) => `  - #${run.runId} [${run.tier}] ${run.status} · ${run.experts.join("、")}`).join("\n")}`,
           ``,
           `### 命令`,
-          `- /${COMMAND_NAME} <问题描述>                召集专家团会诊（便宜专家并行 + 互审，不动用终裁）`,
-          `- /${COMMAND_NAME} solo <专家> <问题>         指定一位专家直接接管`,
-          `- /${COMMAND_NAME} final <问题>               直接召集终裁专家接管（最贵）`,
+          `- /${COMMAND_NAME} <问题描述>                发起多轮评审（① 取证 → ② 互审${config.enableArbiter !== false ? " → ③ 终裁" : ""}）`,
           `- /${COMMAND_NAME} ask <专家代号|last> <问题>  向本会话已召集的专家发起第 2+ 轮深度追问`,
           `- /${COMMAND_NAME} routes                     列出当前真实可用的模型路由`,
+          `- /${COMMAND_NAME} status                     查看阵容、本会话统计与驻留专家`,
           `- 任意命令后加 --fork                         让专家继承本会话完整历史`,
         ]
           .filter((line) => line !== "")
@@ -2308,7 +2426,7 @@ export function apply(ctx, rawConfig = {}) {
       controllers.add(controller);
 
       const expert = expertFromMeta(config, meta);
-      const runId = beginRun(root.id, "followup", [expert]);
+      const runId = beginRun(root.id, "followup", [expert], question);
 
       runFollowupExpert({
         parent,
@@ -2398,7 +2516,7 @@ export function apply(ctx, rawConfig = {}) {
     const enableArbiter = config.enableArbiter !== false;
     const tier = enableArbiter ? "review" : "review_no_arbiter";
     const experts = config.panelists.slice(0, Math.max(1, config.maxPanelists));
-    const runId = beginRun(root.id, tier, experts);
+    const runId = beginRun(root.id, tier, experts, instruction);
 
     const kickoff = (async () => {
       try {
@@ -2471,9 +2589,9 @@ export function apply(ctx, rawConfig = {}) {
   ctx.inject(["commands"], (cmdCtx) => {
     const definition = {
       description:
-        "召集专家团会诊、单专家接管或多轮追问：便宜专家并行诊断并交叉互审，全链路接入 DSH 编队/任务/通讯视图，必要时才升级到 Argon 终裁",
+        "发起 DSH 专家团多轮评审或追问：① 多位取证专家并行只读诊断 → ② 互审官交叉挑刺并收敛 → ③ 终裁专家下发《裁决与后续工作部署指派单》",
       input: {
-        hint: "[<问题描述> | solo <专家> <问题> | final <问题> | ask <专家代号|last> <追问> | routes | status] [--fork]",
+        hint: "[<问题描述> | ask <专家代号|last> <追问> | routes | status] [--fork]",
         attachments: true,
       },
       handler: handleCommand,
@@ -2483,7 +2601,7 @@ export function apply(ctx, rawConfig = {}) {
   });
 
   // Register host HTTP management & history API behind Connection's trust fence.
-  registerExpertPanelHttp(ctx, { config, expertChildren, manualControllers, handleCommand });
+  registerExpertPanelHttp(ctx, { config, expertChildren, manualControllers, handleCommand, runs });
 }
 
 // The Loader resolves a plugin's runtime from its default export when one is

@@ -6,18 +6,15 @@ window.__ModuleLoader__.load({
 
     const LABEL_PREFIX = '⚡专家团';
     const STORAGE_SLOT = 'expert-panel-ui-state-v3';
-
-    // 未配置时的占位专家：provider/model 为空，界面按「未配置」渲染，不会伪造成一条可用路由。
     const UNSET_EXPERT = { label: '未配置', provider: '', model: '' };
 
     /**
      * 宿主 `modelDirectories` 服务（由 @deepseek-ai/dsh-client-ui-model-selection 提供）。
-     * 新会话窗口的模型选择读的就是这份目录，这里复用同一份数据，不再自建 provider/model 列表。
+     * 设置页与「新会话窗口」读同一份目录；插件不维护自己的模型清单。
      */
     let hostModelService = null;
     const hostModelListeners = new Set();
 
-    /** 服务可能在设置页首次渲染之后才注入完成：订阅一下，晚到也能刷新界面。 */
     function subscribeHostModel(listener) {
       hostModelListeners.add(listener);
       return () => {
@@ -35,10 +32,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /**
-     * 宿主模型目录快照：`{ groups: [{ id, name, models: [{ id, name, reasoning }] }] }`。
-     * 目录不可用（宿主没装 / 未就绪）时 status='unavailable'，设置页据此给出降级提示。
-     */
     function useHostModelCatalog() {
       const [state, setState] = React.useState({ status: 'loading', groups: [], failures: [], error: '' });
       const [service, setService] = React.useState(hostModelService);
@@ -97,10 +90,20 @@ window.__ModuleLoader__.load({
         };
       }, [service]);
 
-      return state;
+      const reload = React.useCallback(() => {
+        try {
+          const catalog = service && service.catalog;
+          if (!catalog) return;
+          if (typeof catalog.refresh === 'function') catalog.refresh();
+          else if (typeof catalog.load === 'function') catalog.load();
+        } catch {
+          /* 目录不可用时保持当前列表 */
+        }
+      }, [service]);
+
+      return { ...state, reload };
     }
 
-    /** 把宿主目录的 provider 分组摊平成 [{ provider, model, label, reasoning }]，顺序与宿主一致。 */
     function flattenHostModels(groups) {
       const out = [];
       for (const group of Array.isArray(groups) ? groups : []) {
@@ -119,7 +122,6 @@ window.__ModuleLoader__.load({
       return out;
     }
 
-    /** 按宿主 provider 分组，用于渲染与宿主一致的分组下拉（provider 名直接用宿主给的）。 */
     function hostModelGroups(groups) {
       const out = [];
       for (const group of Array.isArray(groups) ? groups : []) {
@@ -144,48 +146,95 @@ window.__ModuleLoader__.load({
       expertTimeoutSeconds: 1800,
     };
 
-    /** 唯一流程：多轮评审。三个固定阶段，不可选、不可跳过。 */
     const PIPELINE_STAGES = [
       {
         id: 'draft',
         index: 1,
         title: '独立取证',
-        badge: '① 并行只读',
-        desc: '多位专家并行独立诊断，各自产出带代码行号的证据报告，互不干扰。',
-        tone: 'consult',
+        badge: '并行 · 只读',
+        desc: '多位专家各自查证，产出带文件与行号的独立证据。',
+        permission: '只读',
       },
       {
         id: 'review',
         index: 2,
         title: '交叉互审',
-        badge: '② 挑刺收敛',
-        desc: '互审官逐条核对证据、推翻错误结论、裁决分歧，收敛出唯一执行方案。',
-        tone: 'review',
+        badge: '单轮 · 收敛',
+        desc: '互审官逐条挑刺、裁决分歧，收敛出唯一执行方案。',
+        permission: '只读',
       },
       {
         id: 'arbiter',
         index: 3,
         title: '终裁定稿',
-        badge: '③ 最终把关',
-        desc: '终裁专家对收敛方案做最终裁决，下发《裁决与后续工作部署指派单》。',
-        tone: 'final',
+        badge: '可写 · 定稿',
+        desc: '终裁专家最终把关，下发《裁决与后续工作部署指派单》。',
+        permission: '可写',
       },
     ];
 
-    const TIERS = {
-      '会诊': { hint: '一线专家独立诊断 · 只读 · 步数受控', tone: 'consult' },
-      '互审': { hint: '交叉审阅各方分歧并收敛方案 · 严格单轮防卡死', tone: 'review' },
-      '终裁': { hint: '最终裁决者接管核心卡点 · 步数/时间双熔断', tone: 'final' },
-      '接管': { hint: '单专家直接接管排查与修改代码 · 同步编队任务板', tone: 'takeover' },
-      '追问': { hint: '唤醒已有专家子会话继续第 2+ 轮深度追问复核', tone: 'review' },
+    const STAGE_BY_ID = Object.fromEntries(PIPELINE_STAGES.map((stage) => [stage.id, stage]));
+
+    const STATUS_TEXT = {
+      pending: '等待',
+      running: '进行中',
+      done: '完成',
+      failed: '失败',
+      skipped: '已关闭',
+      interrupted: '已收尾',
+      degraded: '部分完成',
+      error: '失败',
+      completed: '已完成',
     };
+
+    function hasRoster(cfg) {
+      return Array.isArray(cfg?.panelists) && cfg.panelists.some((expert) => expert && expert.provider && expert.model);
+    }
+
+    function sameRoute(a, b) {
+      return Boolean(a && b && a.provider && a.model && a.provider === b.provider && a.model === b.model);
+    }
+
+    function routeOf(expert) {
+      if (!expert || !expert.provider || !expert.model) return '未配置';
+      return `${expert.provider}/${expert.model}`;
+    }
+
+    function expertKey(expert) {
+      return expert && expert.provider && expert.model ? `${expert.provider}/${expert.model}` : '';
+    }
+
+    function normalizeCfg(raw) {
+      const src = raw && typeof raw === 'object' ? raw : {};
+      const normalizeExpert = (value) => {
+        if (!value || typeof value !== 'object' || !value.provider || !value.model) return { ...UNSET_EXPERT };
+        return {
+          label: value.label ? String(value.label) : String(value.model),
+          provider: String(value.provider),
+          model: String(value.model),
+          ...(value.reasoningEffort ? { reasoningEffort: String(value.reasoningEffort) } : {}),
+        };
+      };
+      return {
+        ...DEFAULT_CONFIG,
+        ...src,
+        panelists: Array.isArray(src.panelists) ? src.panelists.map(normalizeExpert).filter((expert) => expert.provider && expert.model) : [],
+        finalExpert: normalizeExpert(src.finalExpert),
+        reviewer: normalizeExpert(src.reviewer),
+        workerModel: normalizeExpert(src.workerModel),
+        enableArbiter: src.enableArbiter !== false,
+        requireApproval: src.requireApproval !== false,
+        maxStepsPerExpert: Number(src.maxStepsPerExpert) || 30,
+        expertTimeoutSeconds: Number(src.expertTimeoutSeconds) || 1800,
+      };
+    }
 
     function readLocalSettings() {
       try {
         const raw = localStorage.getItem(STORAGE_SLOT);
-        return raw ? { ...DEFAULT_CONFIG, ...JSON.parse(raw) } : { ...DEFAULT_CONFIG };
+        return raw ? normalizeCfg(JSON.parse(raw)) : normalizeCfg(DEFAULT_CONFIG);
       } catch {
-        return { ...DEFAULT_CONFIG };
+        return normalizeCfg(DEFAULT_CONFIG);
       }
     }
 
@@ -197,56 +246,2283 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function parseRunLabel(label) {
-      const text = String(label ?? '');
-      if (text.startsWith(LABEL_PREFIX)) {
-        const rest = text.slice(LABEL_PREFIX.length);
-        const parts = rest.split('·').map((part) => part.trim()).filter(Boolean);
-        return { tier: parts[0] ?? '会诊', expert: parts.slice(1).join(' · ') || '未知专家' };
-      }
-      if (text.includes('终裁')) return { tier: '终裁', expert: 'Gemini 4 Argon（终裁）' };
-      if (text.includes('互审')) return { tier: '互审', expert: '交叉互审专家' };
-      if (text.includes('接管')) return { tier: '接管', expert: '接管专家' };
-      return { tier: '会诊', expert: text || '专家' };
+    function formatDuration(ms) {
+      if (!Number.isFinite(ms) || ms <= 0) return '0s';
+      const sec = Math.round(ms / 1000);
+      if (sec < 60) return `${sec}s`;
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      if (m < 60) return `${m}m${s > 0 ? ` ${s}s` : ''}`;
+      const h = Math.floor(m / 60);
+      return `${h}h ${m % 60}m`;
     }
 
-    function formatTime(value) {
+    function formatCompactDuration(ms) {
+      if (!Number.isFinite(ms) || ms <= 0) return '0s';
+      const sec = Math.round(ms / 1000);
+      if (sec < 60) return `${sec}s`;
+      const m = Math.floor(sec / 60);
+      if (m < 60) return `${m}m`;
+      return `${Math.floor(m / 60)}h ${m % 60}m`;
+    }
+
+    function formatTokens(n) {
+      if (!Number.isFinite(n) || n <= 0) return '0';
+      if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+      if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+      return String(Math.round(n));
+    }
+
+    function formatClock(ts) {
       try {
-        const date = new Date(value);
-        if (!Number.isFinite(date.getTime()) || value <= 0) return '';
-        const now = new Date();
-        const sameDay =
-          date.getFullYear() === now.getFullYear() &&
-          date.getMonth() === now.getMonth() &&
-          date.getDate() === now.getDate();
-        return sameDay
-          ? date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-          : date.toLocaleString(undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+        const date = new Date(ts);
+        if (!Number.isFinite(date.getTime())) return '';
+        return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
       } catch {
         return '';
       }
     }
 
-    function formatDuration(ms) {
-      if (!Number.isFinite(ms) || ms <= 0) return '';
-      const sec = Math.round(ms / 1000);
-      if (sec < 60) return `${sec}s`;
-      const m = Math.floor(sec / 60);
-      const s = sec % 60;
-      return `${m}m${s > 0 ? `${s}s` : ''}`;
-    }
-
-    function formatTokens(n) {
-      if (!Number.isFinite(n) || n <= 0) return '';
-      if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-      if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-      return String(n);
+    function formatRelative(ts) {
+      if (!Number.isFinite(ts) || ts <= 0) return '';
+      const now = Date.now();
+      const diff = now - ts;
+      if (diff < 60_000) return '刚刚';
+      if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+      const date = new Date(ts);
+      const today = new Date();
+      if (date.toDateString() === today.toDateString()) return `今天 ${formatClock(ts)}`;
+      return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${formatClock(ts)}`;
     }
 
     function shortCwd(cwd) {
       if (typeof cwd !== 'string' || !cwd) return '';
       const parts = cwd.replace(/\/+$/g, '').split('/').filter(Boolean);
       return parts.slice(-2).join('/');
+    }
+
+    function shortRoute(route) {
+      const text = String(route || '');
+      if (!text) return '未配置';
+      const parts = text.split('/');
+      return parts.length > 1 ? parts.slice(-2).join('/') : text;
+    }
+
+    function truncate(text, max = 600) {
+      const value = typeof text === 'string' ? text.trim() : '';
+      if (value.length <= max) return value;
+      return `${value.slice(0, max)}…`;
+    }
+
+    function parseRunLabel(label) {
+      const text = String(label ?? '');
+      if (text.startsWith(LABEL_PREFIX)) {
+        const rest = text.slice(LABEL_PREFIX.length);
+        const parts = rest.split('·').map((part) => part.trim()).filter(Boolean);
+        return { tier: parts[0] ?? '会诊', expert: parts.slice(1).join(' · ') || '专家' };
+      }
+      if (text.includes('终裁')) return { tier: '终裁', expert: '终裁专家' };
+      if (text.includes('互审')) return { tier: '互审', expert: '互审官' };
+      if (text.includes('追问')) return { tier: '追问', expert: '专家' };
+      return { tier: '会诊', expert: text || '专家' };
+    }
+
+    function stageIdOf(run) {
+      if (run?.stage) return run.stage;
+      if (run?.tier === '终裁') return 'arbiter';
+      if (run?.tier === '互审') return 'review';
+      if (run?.tier === '追问') return 'followup';
+      return 'draft';
+    }
+
+    function stageLabelOf(stageId) {
+      if (stageId === 'review') return '交叉互审';
+      if (stageId === 'arbiter') return '终裁定稿';
+      if (stageId === 'followup') return '多轮追问';
+      return '独立取证';
+    }
+
+    function shortStageLabel(stageId) {
+      if (stageId === 'review') return '互审';
+      if (stageId === 'arbiter') return '终裁';
+      if (stageId === 'followup') return '追问';
+      return '取证';
+    }
+
+    function statusTone(status) {
+      if (status === 'running') return 'live';
+      if (status === 'error' || status === 'failed') return 'error';
+      if (status === 'interrupted' || status === 'degraded') return 'warn';
+      if (status === 'completed' || status === 'done') return 'ok';
+      return 'muted';
+    }
+
+    function useReducedMotion() {
+      const [reduced, setReduced] = React.useState(() => {
+        try {
+          return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        } catch {
+          return false;
+        }
+      });
+      React.useEffect(() => {
+        let media;
+        try {
+          media = window.matchMedia('(prefers-reduced-motion: reduce)');
+        } catch {
+          return undefined;
+        }
+        const onChange = () => setReduced(media.matches);
+        if (typeof media.addEventListener === 'function') media.addEventListener('change', onChange);
+        else if (typeof media.addListener === 'function') media.addListener(onChange);
+        return () => {
+          if (typeof media.removeEventListener === 'function') media.removeEventListener('change', onChange);
+          else if (typeof media.removeListener === 'function') media.removeListener(onChange);
+        };
+      }, []);
+      return reduced;
+    }
+
+    function useNow(intervalMs, enabled) {
+      const [now, setNow] = React.useState(() => Date.now());
+      React.useEffect(() => {
+        if (!enabled) return undefined;
+        setNow(Date.now());
+        const timer = setInterval(() => setNow(Date.now()), intervalMs);
+        return () => clearInterval(timer);
+      }, [intervalMs, enabled]);
+      return now;
+    }
+
+    function AnimatedNumber({ value, format = (n) => String(Math.round(n)), duration = 420 }) {
+      const reduced = useReducedMotion();
+      const [display, setDisplay] = React.useState(Number(value) || 0);
+      const fromRef = React.useRef(Number(value) || 0);
+      const rafRef = React.useRef(0);
+
+      React.useEffect(() => {
+        const target = Number(value) || 0;
+        if (reduced || !Number.isFinite(target)) {
+          fromRef.current = target;
+          setDisplay(target);
+          return undefined;
+        }
+        const from = fromRef.current;
+        if (from === target) return undefined;
+        const started = performance.now();
+        const tick = (now) => {
+          const progress = Math.min(1, (now - started) / duration);
+          const eased = 1 - Math.pow(1 - progress, 3);
+          const next = from + (target - from) * eased;
+          setDisplay(next);
+          if (progress < 1) rafRef.current = requestAnimationFrame(tick);
+          else fromRef.current = target;
+        };
+        rafRef.current = requestAnimationFrame(tick);
+        return () => cancelAnimationFrame(rafRef.current);
+      }, [value, duration, reduced]);
+
+      return h('span', { className: 'ep-num' }, format(display));
+    }
+
+    function useToast() {
+      const [toast, setToast] = React.useState(null);
+      const timerRef = React.useRef(0);
+      const leaveRef = React.useRef(0);
+
+      const dismiss = React.useCallback(() => {
+        setToast((current) => (current ? { ...current, leaving: true } : null));
+        clearTimeout(leaveRef.current);
+        leaveRef.current = setTimeout(() => setToast(null), 180);
+      }, []);
+
+      const show = React.useCallback(
+        (text, tone = 'info') => {
+          const message = String(text || '').trim();
+          if (!message) return;
+          clearTimeout(timerRef.current);
+          clearTimeout(leaveRef.current);
+          setToast({ id: Date.now(), text: message, tone, leaving: false });
+          timerRef.current = setTimeout(dismiss, 3800);
+        },
+        [dismiss],
+      );
+
+      React.useEffect(
+        () => () => {
+          clearTimeout(timerRef.current);
+          clearTimeout(leaveRef.current);
+        },
+        [],
+      );
+
+      return { toast, show, dismiss };
+    }
+
+    async function copyText(text) {
+      const value = String(text ?? '');
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(value);
+          return true;
+        }
+      } catch {
+        /* fall through */
+      }
+      try {
+        const area = document.createElement('textarea');
+        area.value = value;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(area);
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+
+    const ICONS = {
+      logo: {
+        paths: [
+          'M12 3.2l7.4 4.1v5.6c0 4.1-2.9 7.1-7.4 8.4-4.5-1.3-7.4-4.3-7.4-8.4V7.3L12 3.2z',
+          'M8.7 12.2l2.1 2.1 4.5-4.6',
+        ],
+      },
+      play: { paths: ['M8 5.5v13l11-6.5z'], fill: true },
+      stop: { paths: ['M7 7h10v10H7z'], fill: true },
+      check: { paths: ['M5 12.5l4.4 4.4L19 7.4'] },
+      x: { paths: ['M6 6l12 12', 'M18 6L6 18'] },
+      plus: { paths: ['M12 5v14', 'M5 12h14'] },
+      chevron: { paths: ['M6 9l6 6 6-6'] },
+      chevronRight: { paths: ['M9 6l6 6-6 6'] },
+      arrowLeft: { paths: ['M19 12H5', 'M11 18l-6-6 6-6'] },
+      copy: { paths: ['M8 8h10v12H8z', 'M6 16H4V4h12v2'] },
+      external: { paths: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4'] },
+      message: { paths: ['M4 5h16v11H9l-5 4V5z'] },
+      lock: { paths: ['M7 11V8a5 5 0 0 1 10 0v3', 'M6 11h12v9H6z'] },
+      alert: { paths: ['M12 4l9 16H3L12 4z', 'M12 9v5', 'M12 17.2v.2'] },
+      refresh: { paths: ['M20 7v5h-5', 'M4 17v-5h5', 'M6.1 8a7 7 0 0 1 11.6-2.3L20 8', 'M4 16l2.3 2.3A7 7 0 0 0 18 16'] },
+      settings: { paths: ['M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z', 'M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2 2-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21h-2.8v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1-2-2 .1-.1A1.7 1.7 0 0 0 7.4 15a1.7 1.7 0 0 0-1.5-1H5.8v-2.8h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1 2-2 .1.1a1.7 1.7 0 0 0 1.9.3 1.7 1.7 0 0 0 1-1.5V4.8h2.8v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1 2 2-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.5 1h.1V14h-.1a1.7 1.7 0 0 0-1.5 1z'] },
+      route: { paths: ['M5 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4z', 'M19 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z', 'M7 16h5a3 3 0 0 0 3-3V8'] },
+      clock: { paths: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 7v5l3 2'] },
+      steps: { paths: ['M5 18V9', 'M12 18V5', 'M19 18v-6', 'M3 18h18'] },
+      users: { paths: ['M9 11a3.2 3.2 0 1 0 0-6.4A3.2 3.2 0 0 0 9 11z', 'M3.5 20a5.5 5.5 0 0 1 11 0', 'M16 5.2a3 3 0 0 1 0 5.6', 'M17.5 14.4a5.5 5.5 0 0 1 3 5.6'] },
+      gavel: { paths: ['M14 4l6 6', 'M12.5 5.5l6 6', 'M4 20l7.5-7.5', 'M9.5 8.5l6 6'] },
+      search: { paths: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'M21 21l-4.3-4.3'] },
+      file: { paths: ['M6 3h8l4 4v14H6z', 'M14 3v5h4'] },
+      terminal: { paths: ['M4 5h16v14H4z', 'M7 9l3 3-3 3', 'M13 15h4'] },
+      eye: { paths: ['M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'] },
+      spark: { paths: ['M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z'] },
+      shield: { paths: ['M12 3l7 3.8v5.4c0 4-2.7 6.9-7 8.3-4.3-1.4-7-4.3-7-8.3V6.8L12 3z'] },
+      layers: { paths: ['M12 3l9 5-9 5-9-5 9-5z', 'M3 12l9 5 9-5', 'M3 16l9 5 9-5'] },
+      dot: { paths: ['M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z'], fill: true },
+    };
+
+    function Icon({ name, size = 16, className, style, title }) {
+      const spec = ICONS[name] || ICONS.spark;
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          className,
+          style,
+          'aria-hidden': title ? undefined : true,
+          role: title ? 'img' : undefined,
+        },
+        title ? h('title', null, title) : null,
+        ...spec.paths.map((d, index) => h('path', { key: index, d, fill: spec.fill ? 'currentColor' : 'none' })),
+      );
+    }
+
+    function Spinner({ size = 14 }) {
+      return h('span', { className: 'ep-spin', style: { width: size, height: size }, 'aria-hidden': true });
+    }
+
+    function Button({ children, variant = 'secondary', size = 'md', icon, loading, disabled, onClick, title, className, type = 'button', ariaLabel, ariaPressed }) {
+      const classes = ['ep-btn', `ep-btn-${variant}`, `ep-btn-${size}`, className].filter(Boolean).join(' ');
+      return h(
+        'button',
+        {
+          type,
+          className: classes,
+          onClick,
+          disabled: disabled || loading,
+          title,
+          'aria-label': ariaLabel,
+          'aria-pressed': ariaPressed,
+          'aria-busy': loading ? true : undefined,
+        },
+        loading ? h(Spinner, { size: size === 'sm' ? 12 : 14 }) : icon ? h(Icon, { name: icon, size: size === 'sm' ? 14 : 15 }) : null,
+        children ? h('span', { className: 'ep-btn-label' }, children) : null,
+      );
+    }
+
+    function IconButton({ icon, label, onClick, variant = 'ghost', disabled, title, className, size = 15 }) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: ['ep-icon-btn', `ep-icon-btn-${variant}`, className].filter(Boolean).join(' '),
+          onClick,
+          disabled,
+          title: title || label,
+          'aria-label': label,
+        },
+        h(Icon, { name: icon, size }),
+      );
+    }
+
+    function Switch({ checked, onChange, label, description, disabled }) {
+      return h(
+        'div',
+        { className: `ep-switch-row${disabled ? ' ep-switch-row-disabled' : ''}` },
+        h(
+          'button',
+          {
+            type: 'button',
+            role: 'switch',
+            'aria-checked': checked,
+            'aria-label': label,
+            className: `ep-switch${checked ? ' ep-switch-on' : ''}`,
+            onClick: () => {
+              if (!disabled) onChange(!checked);
+            },
+            disabled,
+          },
+          h('span', { className: 'ep-switch-thumb' }),
+        ),
+        h(
+          'div',
+          { className: 'ep-switch-copy' },
+          h('span', { className: 'ep-switch-label' }, label),
+          description ? h('span', { className: 'ep-switch-desc' }, description) : null,
+        ),
+      );
+    }
+
+    function Collapse({ open, children, className }) {
+      return h(
+        'div',
+        { className: ['ep-collapse', open ? 'ep-collapse-open' : '', className].filter(Boolean).join(' '), 'aria-hidden': open ? undefined : true },
+        h('div', { className: 'ep-collapse-inner' }, children),
+      );
+    }
+
+    function SegmentedControl({ items, value, onChange, ariaLabel, variant = 'default', className }) {
+      const ref = React.useRef(null);
+      const [indicator, setIndicator] = React.useState({ left: 0, width: 0 });
+
+      const measure = React.useCallback(() => {
+        const root = ref.current;
+        if (!root) return;
+        const active = root.querySelector('[data-active="true"]');
+        if (!active) return;
+        setIndicator({ left: active.offsetLeft, width: active.offsetWidth });
+      }, []);
+
+      React.useLayoutEffect(() => {
+        measure();
+        let observer;
+        try {
+          observer = new ResizeObserver(measure);
+          if (ref.current) observer.observe(ref.current);
+        } catch {
+          observer = undefined;
+        }
+        window.addEventListener('resize', measure);
+        return () => {
+          try {
+            observer?.disconnect();
+          } catch {
+            /* ignore */
+          }
+          window.removeEventListener('resize', measure);
+        };
+      }, [measure, value, items.length]);
+
+      return h(
+        'div',
+        { className: ['ep-seg', `ep-seg-${variant}`, className].filter(Boolean).join(' '), role: 'tablist', 'aria-label': ariaLabel, ref },
+        h('span', {
+          className: 'ep-seg-indicator',
+          style: { transform: `translateX(${indicator.left}px)`, width: indicator.width, opacity: indicator.width ? 1 : 0 },
+          'aria-hidden': true,
+        }),
+        ...items.map((item) =>
+          h(
+            'button',
+            {
+              key: item.id,
+              type: 'button',
+              role: 'tab',
+              'aria-selected': value === item.id,
+              'data-active': value === item.id,
+              className: `ep-seg-btn${value === item.id ? ' ep-seg-btn-active' : ''}`,
+              onClick: () => onChange(item.id),
+            },
+            item.label,
+            item.badge ? h('span', { className: 'ep-seg-badge' }, item.badge) : null,
+            item.dot ? h('span', { className: 'ep-seg-dot', 'aria-hidden': true }) : null,
+          ),
+        ),
+      );
+    }
+
+    function FilterTabs({ items, value, onChange, ariaLabel }) {
+      return h(
+        'div',
+        { className: 'ep-filter', role: 'tablist', 'aria-label': ariaLabel },
+        ...items.map((item) =>
+          h(
+            'button',
+            {
+              key: item.id,
+              type: 'button',
+              role: 'tab',
+              'aria-selected': value === item.id,
+              className: `ep-filter-btn${value === item.id ? ' ep-filter-btn-active' : ''}`,
+              onClick: () => onChange(item.id),
+            },
+            item.label,
+            item.count !== undefined ? h('span', { className: 'ep-filter-count' }, item.count) : null,
+          ),
+        ),
+      );
+    }
+
+    function Pill({ children, tone = 'muted', icon, title, className }) {
+      return h(
+        'span',
+        { className: ['ep-pill', `ep-pill-${tone}`, className].filter(Boolean).join(' '), title },
+        icon ? h(Icon, { name: icon, size: 12 }) : null,
+        children,
+      );
+    }
+
+    function StatusDot({ status, live }) {
+      return h('span', { className: `ep-status-dot ep-status-${status || (live ? 'running' : 'completed')}`, 'aria-hidden': true });
+    }
+
+    function ConfirmButton({ label, confirmLabel = '确认收尾', onConfirm, busy, icon = 'stop', size = 'sm', title }) {
+      const [armed, setArmed] = React.useState(false);
+      const timerRef = React.useRef(0);
+      const confirmRef = React.useRef(null);
+
+      const disarm = React.useCallback(() => {
+        clearTimeout(timerRef.current);
+        setArmed(false);
+      }, []);
+
+      React.useEffect(() => {
+        if (!armed) return undefined;
+        timerRef.current = setTimeout(() => setArmed(false), 4200);
+        const onKey = (event) => {
+          if (event.key === 'Escape') setArmed(false);
+        };
+        document.addEventListener('keydown', onKey);
+        const focusTimer = setTimeout(() => {
+          try {
+            confirmRef.current?.focus();
+          } catch {
+            /* ignore */
+          }
+        }, 20);
+        return () => {
+          clearTimeout(timerRef.current);
+          clearTimeout(focusTimer);
+          document.removeEventListener('keydown', onKey);
+        };
+      }, [armed]);
+
+      if (!armed) {
+        return h(Button, {
+          variant: 'danger',
+          size,
+          icon,
+          onClick: () => setArmed(true),
+          disabled: busy,
+          title,
+          children: label,
+        });
+      }
+
+      return h(
+        'span',
+        { className: 'ep-confirm-wrap' },
+        h('span', { className: 'ep-confirm-copy' }, confirmLabel),
+        h('button', { ref: confirmRef, type: 'button', className: 'ep-btn ep-btn-danger ep-btn-sm', onClick: () => { disarm(); onConfirm(); }, disabled: busy }, busy ? h(Spinner, { size: 12 }) : h(Icon, { name: 'check', size: 14 }), h('span', null, '确认')),
+        h('button', { type: 'button', className: 'ep-btn ep-btn-ghost ep-btn-sm', onClick: disarm }, '取消'),
+      );
+    }
+
+    function SaveStatusPill({ state, onRetry }) {
+      if (!state || state.status === 'idle') {
+        return h('span', { className: 'ep-save-pill ep-save-idle' }, h(Icon, { name: 'check', size: 12 }), '改动会自动保存');
+      }
+      if (state.status === 'saving') {
+        return h('span', { className: 'ep-save-pill ep-save-saving', role: 'status' }, h(Spinner, { size: 12 }), '正在同步到宿主…');
+      }
+      if (state.status === 'error') {
+        return h(
+          'span',
+          { className: 'ep-save-pill ep-save-error', role: 'status' },
+          h(Icon, { name: 'alert', size: 12 }),
+          h('span', { title: state.error }, '同步失败'),
+          h('button', { type: 'button', className: 'ep-save-retry', onClick: onRetry }, '重试'),
+        );
+      }
+      return h(
+        'span',
+        { className: 'ep-save-pill ep-save-ok', role: 'status' },
+        h(Icon, { name: 'check', size: 12 }),
+        `已自动同步${state.at ? ` · ${formatClock(state.at)}` : ''}`,
+      );
+    }
+
+    function Toast({ toast, onDismiss }) {
+      if (!toast) return null;
+      const tone = toast.tone || 'info';
+      const icon = tone === 'error' || tone === 'warn' ? 'alert' : tone === 'ok' ? 'check' : 'spark';
+      return h(
+        'div',
+        { className: `ep-toast ep-toast-${tone}${toast.leaving ? ' ep-toast-out' : ''}`, role: 'status', 'aria-live': 'polite' },
+        h(Icon, { name: icon, size: 15 }),
+        h('span', { className: 'ep-toast-text' }, toast.text),
+        h(IconButton, { icon: 'x', label: '关闭提示', onClick: onDismiss, size: 13 }),
+      );
+    }
+
+    function ConnectionBanner({ status, error, onRetry }) {
+      if (status !== 'offline') return null;
+      return h(
+        'div',
+        { className: 'ep-connection', role: 'status' },
+        h(Icon, { name: 'alert', size: 15 }),
+        h('div', { className: 'ep-connection-copy' }, h('strong', null, '未连接到 DSH 宿主'), h('span', null, error || '暂时无法读取评审进度或同步设置，请确认宿主服务运行中。')),
+        h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: onRetry, children: '重新连接' }),
+      );
+    }
+
+    function DisconnectedState({ error, onRetry }) {
+      return h(
+        'section',
+        { className: 'ep-empty-history ep-rise' },
+        h('div', { className: 'ep-empty-history-icon ep-empty-history-icon-error' }, h(Icon, { name: 'alert', size: 22 })),
+        h('h3', null, '未连接到 DSH 宿主'),
+        h('p', null, error || '无法读取阵容与评审进度。连接恢复后会自动刷新；已保存的本地阵容不会丢失。'),
+        h('div', { className: 'ep-empty-history-actions' }, h(Button, { variant: 'primary', size: 'sm', icon: 'refresh', onClick: onRetry, children: '重新连接' })),
+      );
+    }
+
+    function Skeleton({ lines = 3, className }) {
+      return h(
+        'div',
+        { className: ['ep-skeleton', className].filter(Boolean).join(' '), 'aria-hidden': true },
+        ...Array.from({ length: lines }, (_, index) => h('span', { key: index, className: `ep-skeleton-line ep-skeleton-line-${(index % 3) + 1}` })),
+      );
+    }
+    function Meter({ label, value, max, marker, locked, tone, formatValue, hint, lockLabel = '已锁定' }) {
+      const safeMax = Number(max) > 0 ? Number(max) : 1;
+      const safeValue = Math.max(0, Number(value) || 0);
+      const ratio = Math.min(1, safeValue / safeMax);
+      return h(
+        'div',
+        { className: ['ep-meter', locked ? 'ep-meter-locked' : '', tone ? `ep-meter-${tone}` : ''].filter(Boolean).join(' ') },
+        h(
+          'div',
+          { className: 'ep-meter-head' },
+          h('span', { className: 'ep-meter-label' }, label),
+          h('span', { className: 'ep-meter-value' }, formatValue ? formatValue(safeValue, safeMax) : `${Math.round(safeValue)} / ${Math.round(safeMax)}`),
+          locked ? h('span', { className: 'ep-meter-lock', title: hint || '已触发收口锁' }, h(Icon, { name: 'lock', size: 11 }), lockLabel) : null,
+        ),
+        h(
+          'div',
+          {
+            className: 'ep-meter-track',
+            role: 'progressbar',
+            'aria-label': label,
+            'aria-valuemin': 0,
+            'aria-valuemax': Math.round(safeMax),
+            'aria-valuenow': Math.round(Math.min(safeValue, safeMax)),
+          },
+          h('span', { className: 'ep-meter-fill', style: { transform: `scaleX(${ratio})` } }),
+          marker ? h('span', { className: 'ep-meter-marker', style: { left: `${marker * 100}%` }, title: hint }) : null,
+        ),
+      );
+    }
+
+    function StageRail({ stages, live, compact }) {
+      const list = Array.isArray(stages) ? stages : [];
+      return h(
+        'div',
+        { className: ['ep-stages', compact ? 'ep-stages-compact' : '', live ? 'ep-stages-live' : ''].filter(Boolean).join(' '), role: 'list' },
+        ...list.map((stage, index) => {
+          const spec = STAGE_BY_ID[stage.id];
+          const state = stage.state || 'pending';
+          const experts = Array.isArray(stage.experts) ? stage.experts : [];
+          const activeExperts = experts.filter((expert) => expert.failover?.role !== 'source');
+          const failoverEvents = new Set();
+          for (const expert of experts) {
+            for (const event of Array.isArray(expert.failoverHistory) ? expert.failoverHistory : expert.failover ? [expert.failover] : []) {
+              if (event?.from && event?.to) failoverEvents.add(`${event.from}->${event.to}@${event.at || ''}`);
+            }
+          }
+          const failovers = failoverEvents.size;
+          const stateText = STATUS_TEXT[state] || state;
+          const node =
+            state === 'done'
+              ? h(Icon, { name: 'check', size: 13 })
+              : state === 'failed' || state === 'error'
+                ? h(Icon, { name: 'x', size: 13 })
+                : state === 'degraded'
+                  ? h(Icon, { name: 'alert', size: 12 })
+                  : state === 'skipped'
+                    ? h('span', { className: 'ep-stage-dash' }, '—')
+                    : state === 'running'
+                      ? h('span', { className: 'ep-stage-pulse' })
+                      : h('span', null, spec ? spec.index : index + 1);
+          return h(
+            'div',
+            {
+              key: stage.id || index,
+              className: `ep-stage ep-stage-${state}${stage.id === 'arbiter' && state === 'skipped' ? ' ep-stage-off' : ''}`,
+              role: 'listitem',
+              'aria-current': state === 'running' ? 'step' : undefined,
+              title: spec ? spec.desc : undefined,
+            },
+            h('span', { className: 'ep-stage-node' }, node),
+            h(
+              'div',
+              { className: 'ep-stage-copy' },
+              h('span', { className: 'ep-stage-title' }, spec ? spec.title : stage.label || stage.id),
+              h(
+                'span',
+                { className: 'ep-stage-meta' },
+                h('span', { className: `ep-stage-state ep-tone-${statusTone(state)}` }, stateText),
+                stage.id === 'draft' && activeExperts.length > 0 ? h('span', null, ` · ${activeExperts.length} 位`) : null,
+                stage.id === 'draft' && failovers > 0 ? h('span', { className: 'ep-stage-failover' }, ` · ${failovers} 灾备`) : null,
+                stage.id !== 'draft' && experts.length > 0 ? h('span', { title: experts.map((e) => e.route).filter(Boolean).join('\n') }, ` · ${experts[0].label || '专家'}`) : null,
+                stage.id === 'arbiter' && state === 'skipped' ? h('span', null, ' · 只跑前两轮') : null,
+              ),
+            ),
+          );
+        }),
+      );
+    }
+
+    function EmptyRoster({ hostCatalog, onConfigure, onReload, arbiterEnabled = true }) {
+      const modelCount = Array.isArray(hostCatalog.groups)
+        ? hostCatalog.groups.reduce((acc, group) => acc + (Array.isArray(group.models) ? group.models.length : 0), 0)
+        : 0;
+      return h(
+        'section',
+        { className: 'ep-empty-roster ep-rise' },
+        h('div', { className: 'ep-empty-mark' }, h(Icon, { name: 'logo', size: 30 })),
+        h('h2', { className: 'ep-empty-title' }, '先组一支能互相挑刺的队伍'),
+        h(
+          'p',
+          { className: 'ep-empty-text' },
+          '至少选 1 位取证专家。系统会自动编排 ',
+          h('span', { className: 'ep-nowrap' }, '① 独立取证'),
+          ' → ',
+          h('span', { className: 'ep-nowrap' }, '② 交叉互审'),
+          arbiterEnabled ? ' → ' : '（终裁已关闭）',
+          arbiterEnabled ? h('span', { className: 'ep-nowrap' }, '③ 终裁定稿') : null,
+          '。',
+        ),
+        h(
+          'div',
+          { className: 'ep-cold-steps', role: 'list' },
+          ...PIPELINE_STAGES.map((stage, index) =>
+            h(
+              'div',
+              { key: stage.id, className: `ep-cold-step${index === 0 ? ' ep-cold-step-active' : ''}`, role: 'listitem' },
+              h('span', { className: 'ep-cold-index' }, index === 0 ? '1' : String(stage.index)),
+              h('div', { className: 'ep-cold-copy' },
+                h('strong', null, stage.title),
+                h('span', null, index === 0 ? '选 2–3 位不同模型，盲区更少' : index === 1 ? '默认由第一位取证专家承担' : arbiterEnabled ? '终裁可在设置关闭，只跑前两轮' : '已关闭，只跑前两轮'),
+              ),
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'ep-empty-actions' },
+          h(Button, { variant: 'primary', size: 'lg', icon: 'users', onClick: onConfigure, children: '选择专家阵容' }),
+          hostCatalog.status === 'loading'
+            ? h('span', { className: 'ep-empty-hint' }, h(Spinner, { size: 12 }), '正在读取宿主模型目录…')
+            : hostCatalog.status === 'ready' && modelCount > 0
+              ? h('span', { className: 'ep-empty-hint' }, h(Icon, { name: 'check', size: 12 }), `已发现 ${modelCount} 个可选模型`)
+              : null,
+        ),
+        hostCatalog.status !== 'loading' && modelCount === 0
+          ? h(CatalogEmpty, { status: hostCatalog.status, error: hostCatalog.error, onReload, compact: true })
+          : null,
+        h('p', { className: 'ep-empty-trust' }, h(Icon, { name: 'shield', size: 12 }), '仓库不预置任何模型；未配置时 /expert 与 @专家 都不会启动。'),
+      );
+    }
+
+    function CatalogEmpty({ status, error, onReload, compact }) {
+      const title =
+        status === 'unavailable'
+          ? '宿主没有提供模型目录'
+          : status === 'error'
+            ? '宿主模型目录读取失败'
+            : '宿主还没有返回任何模型';
+      const desc =
+        status === 'unavailable'
+          ? '需要宿主启用 @deepseek-ai/dsh-client-ui-model-selection。启用后这里会自动列出与新会话窗口同源的模型。'
+          : status === 'error'
+            ? error || '修好 DSH 的 provider 配置后，点「重新加载模型目录」。'
+            : '先在 DSH 设置里配置 provider / 模型凭据，再回来点「重新加载模型目录」。';
+      return h(
+        'div',
+        { className: `ep-catalog-empty${compact ? ' ep-catalog-empty-compact' : ''}` },
+        h(Icon, { name: 'alert', size: 15 }),
+        h('div', { className: 'ep-catalog-copy' }, h('strong', null, title), h('span', null, desc)),
+        onReload ? h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: onReload, children: '重新加载模型目录' }) : null,
+      );
+    }
+
+    function EmptyHistory({ scope, hasSession, onFocusComposer, onCopyTrigger }) {
+      return h(
+        'section',
+        { className: 'ep-empty-history ep-rise' },
+        h('div', { className: 'ep-empty-history-icon' }, h(Icon, { name: 'layers', size: 22 })),
+        h('h3', null, scope === 'session' ? '当前会话还没有评审记录' : '还没有专家团评审记录'),
+        h(
+          'p',
+          null,
+          scope === 'session'
+            ? '在上方描述卡点发起第一次评审，或在对话里直接说「@专家 帮我看看」。'
+            : '遇到复杂排障或方案分歧时，随时在上方发起；结果会自动沉淀在这里。',
+        ),
+        h(
+          'div',
+          { className: 'ep-empty-history-actions' },
+          h(Button, { variant: 'primary', size: 'sm', icon: 'play', onClick: onFocusComposer, children: '发起第一次评审' }),
+          h(Button, { variant: 'ghost', size: 'sm', icon: 'copy', onClick: onCopyTrigger, children: '复制 @专家 召唤语' }),
+        ),
+      );
+    }
+
+    function RunStats({ groups, scope }) {
+      const stats = React.useMemo(() => {
+        const list = Array.isArray(groups) ? groups : [];
+        let steps = 0;
+        let tokens = 0;
+        let failovers = 0;
+        for (const group of list) {
+          const seen = new Set();
+          for (const run of Array.isArray(group.runs) ? group.runs : []) {
+            if (seen.has(run.childId)) continue;
+            seen.add(run.childId);
+            steps += Number(run.steps) || 0;
+            tokens += Number(run.totalTokens) || 0;
+          }
+          if (Array.isArray(group.runs) && group.runs.length === 0) {
+            for (const stage of Array.isArray(group.stages) ? group.stages : []) {
+              for (const expert of Array.isArray(stage.experts) ? stage.experts : []) {
+                steps += Number(expert.steps) || 0;
+              }
+            }
+          }
+          failovers += Number(group.failoverCount) || 0;
+        }
+        return { count: list.length, steps, tokens, failovers };
+      }, [groups]);
+
+      return h(
+        'div',
+        { className: 'ep-run-stats' },
+        h('span', { className: 'ep-run-stats-label' }, '概览'),
+        h('span', { className: 'ep-stat-inline' }, h(AnimatedNumber, { value: stats.count }), h('span', null, ' 次评审')),
+        h('span', { className: 'ep-stat-inline' }, h(AnimatedNumber, { value: stats.steps }), h('span', null, ' 步')),
+        h('span', { className: 'ep-stat-inline' }, h(AnimatedNumber, { value: stats.tokens, format: (n) => formatTokens(n) }), h('span', null, ' tokens')),
+        stats.failovers > 0 ? h('span', { className: 'ep-stat-inline ep-stat-warn' }, h(Icon, { name: 'route', size: 12 }), h(AnimatedNumber, { value: stats.failovers }), h('span', null, ' 次灾备')) : null,
+      );
+    }
+
+    function SectionHead({ index, title, desc, meta }) {
+      return h(
+        'div',
+        { className: 'ep-section-head' },
+        h('span', { className: 'ep-section-index' }, index),
+        h('div', { className: 'ep-section-copy' }, h('h3', null, title), desc ? h('p', null, desc) : null),
+        meta ? h('span', { className: 'ep-section-meta' }, meta) : null,
+      );
+    }
+
+    function ModelRow({ model, selected, order, disabled, onToggle }) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          role: 'checkbox',
+          'aria-checked': selected,
+          'aria-disabled': disabled || undefined,
+          className: `ep-roster-row${selected ? ' ep-roster-row-on' : ''}${disabled ? ' ep-roster-row-disabled' : ''}`,
+          onClick: () => {
+            if (!disabled) onToggle(model);
+          },
+          title: disabled ? '至少保留 1 位取证专家' : selected ? '点击暂停该专家' : '点击启用该专家',
+        },
+        h('span', { className: 'ep-roster-check', 'aria-hidden': true }, selected ? h(Icon, { name: 'check', size: 12 }) : null),
+        h('span', { className: 'ep-roster-copy' },
+          h('span', { className: 'ep-roster-name' }, model.label),
+          h('span', { className: 'ep-roster-route' }, `${model.provider}/${model.model}`),
+        ),
+        selected ? h('span', { className: 'ep-roster-order', title: '顺序决定默认互审/终裁与灾备优先级' }, `#${order + 1}`) : disabled ? h('span', { className: 'ep-roster-lock' }, '至少保留 1 位') : null,
+      );
+    }
+
+    function RosterSection({ cfg, hostCatalog, onSave, searchRef }) {
+      const modelOptions = React.useMemo(() => flattenHostModels(hostCatalog.groups), [hostCatalog.groups]);
+      const modelGroups = React.useMemo(() => hostModelGroups(hostCatalog.groups), [hostCatalog.groups]);
+      const [query, setQuery] = React.useState('');
+      const selectedKeys = React.useMemo(() => (cfg.panelists || []).map(expertKey).filter(Boolean), [cfg.panelists]);
+      const selectedCount = selectedKeys.length;
+
+      const staleModels = React.useMemo(
+        () =>
+          (cfg.panelists || [])
+            .filter((expert) => expert.provider && expert.model && !modelOptions.some((model) => model.provider === expert.provider && model.model === expert.model))
+            .map((expert) => ({ provider: expert.provider, model: expert.model, label: expert.label || expert.model })),
+        [cfg.panelists, modelOptions],
+      );
+
+      const filteredGroups = React.useMemo(() => {
+        const needle = query.trim().toLowerCase();
+        const matches = (model) => !needle || `${model.label} ${model.provider}/${model.model}`.toLowerCase().includes(needle);
+        const stale = staleModels.filter(matches);
+        const groups = stale.length > 0 ? [{ id: '__stale', label: '当前配置（宿主目录里没有）', models: stale }] : [];
+        if (!needle) return [...groups, ...modelGroups];
+        return [
+          ...groups,
+          ...modelGroups
+            .map((group) => ({ ...group, models: group.models.filter(matches) }))
+            .filter((group) => group.models.length > 0),
+        ];
+      }, [modelGroups, query, staleModels]);
+
+      const toggle = (model) => {
+        const key = `${model.provider}/${model.model}`;
+        const current = Array.isArray(cfg.panelists) ? [...cfg.panelists] : [];
+        const index = current.findIndex((expert) => expertKey(expert) === key);
+        if (index >= 0) {
+          if (current.length <= 1) return;
+          current.splice(index, 1);
+        } else {
+          current.push({ label: model.label, provider: model.provider, model: model.model });
+        }
+        onSave({ ...cfg, panelists: current });
+      };
+
+      return h(
+        'div',
+        { className: 'ep-roster' },
+        h(
+          'div',
+          { className: 'ep-roster-toolbar' },
+          h('span', { className: 'ep-roster-count', 'aria-live': 'polite' }, `${selectedCount} 位取证 · 并行`),
+          modelOptions.length > 6
+            ? h(
+                'label',
+                { className: 'ep-search' },
+                h(Icon, { name: 'search', size: 14 }),
+                h('input', {
+                  ref: searchRef,
+                  type: 'search',
+                  value: query,
+                  placeholder: '搜索模型或 provider',
+                  onChange: (event) => setQuery(event.target.value),
+                  'aria-label': '搜索模型或 provider',
+                }),
+                query ? h(IconButton, { icon: 'x', label: '清除搜索', onClick: () => setQuery(''), size: 12 }) : null,
+              )
+            : null,
+        ),
+        hostCatalog.status === 'loading'
+          ? h(Skeleton, { lines: 4 })
+          : modelOptions.length === 0 && staleModels.length === 0
+            ? h(CatalogEmpty, { status: hostCatalog.status, error: hostCatalog.error, onReload: hostCatalog.reload })
+            : filteredGroups.length === 0
+              ? h('div', { className: 'ep-roster-empty' }, '没有匹配的模型。')
+              : h(
+                  React.Fragment,
+                  null,
+                  h(
+                    'div',
+                    { className: 'ep-roster-groups' },
+                    ...filteredGroups.map((group) =>
+                      h(
+                        'div',
+                        { key: group.id, className: 'ep-roster-group' },
+                        h('div', { className: 'ep-roster-provider' }, group.label),
+                        ...group.models.map((model) => {
+                          const key = `${model.provider}/${model.model}`;
+                          const order = selectedKeys.indexOf(key);
+                          const selected = order >= 0;
+                          const disabled = selected && selectedCount <= 1;
+                          return h(ModelRow, { key, model, selected, order, disabled, onToggle: toggle });
+                        }),
+                      ),
+                    ),
+                  ),
+                  modelOptions.length === 0
+                    ? h(CatalogEmpty, {
+                        status: hostCatalog.status,
+                        error: hostCatalog.error,
+                        onReload: hostCatalog.reload,
+                        compact: true,
+                      })
+                    : null,
+                ),
+        h('p', { className: 'ep-roster-note' }, '未勾选的模型不参与独立取证；互审与终裁仍使用各自指定的模型。至少保留 1 位取证专家。'),
+      );
+    }
+
+    function RolePicker({ title, desc, icon, expert, firstPanelist, modelOptions, modelGroups, onSave, allowAuto, auto, autoLabel, emptyLabel, disabled }) {
+      const route = expert && expert.provider && expert.model ? `${expert.provider}/${expert.model}` : '';
+      const isAuto = Boolean(allowAuto && (auto === true || (auto === undefined && firstPanelist && firstPanelist.provider && sameRoute(expert, firstPanelist))));
+      const value = isAuto ? '' : route;
+      const listed = modelOptions.some((model) => `${model.provider}/${model.model}` === route);
+      const efforts = React.useMemo(() => {
+        const found = modelOptions.find((model) => `${model.provider}/${model.model}` === route);
+        return found && found.reasoning && Array.isArray(found.reasoning.efforts) ? found.reasoning.efforts : [];
+      }, [modelOptions, route]);
+
+      const pick = (nextValue) => {
+        if (nextValue === '') {
+          if (allowAuto) onSave({ label: '', provider: '', model: '' });
+          else onSave(null);
+          return;
+        }
+        const found = modelOptions.find((model) => `${model.provider}/${model.model}` === nextValue);
+        if (!found) return;
+        onSave({
+          label: found.label,
+          provider: found.provider,
+          model: found.model,
+          ...(expert && expert.reasoningEffort && sameRoute(expert, found) ? { reasoningEffort: expert.reasoningEffort } : {}),
+        });
+      };
+
+      const setEffort = (effort) => {
+        if (!expert || !expert.provider || !expert.model) return;
+        const next = { label: expert.label, provider: expert.provider, model: expert.model };
+        if (effort) next.reasoningEffort = effort;
+        onSave(next);
+      };
+
+      return h(
+        'div',
+        { className: `ep-role${disabled ? ' ep-role-disabled' : ''}` },
+        h(
+          'div',
+          { className: 'ep-role-head' },
+          h('span', { className: 'ep-role-icon' }, h(Icon, { name: icon || 'users', size: 16 })),
+          h('div', { className: 'ep-role-copy' }, h('span', { className: 'ep-role-title' }, title), desc ? h('span', { className: 'ep-role-desc' }, desc) : null),
+        ),
+        h(
+          'div',
+          { className: 'ep-role-controls' },
+          h(
+            'div',
+            { className: 'ep-select-wrap ep-role-select' },
+            h(
+              'select',
+              {
+                className: 'ep-select',
+                value,
+                disabled,
+                'aria-label': title,
+                onChange: (event) => pick(event.target.value),
+              },
+              allowAuto ? h('option', { value: '' }, autoLabel || '跟随第一位取证专家') : h('option', { value: '' }, emptyLabel || '不指定'),
+              route && !listed ? h('option', { value: route }, `${expert.label || route}（当前配置，宿主目录里没有）`) : null,
+              ...modelGroups.map((group) =>
+                h(
+                  'optgroup',
+                  { key: group.id, label: group.label },
+                  ...group.models.map((model) => h('option', { key: `${model.provider}/${model.model}`, value: `${model.provider}/${model.model}` }, model.label)),
+                ),
+              ),
+            ),
+            h(Icon, { name: 'chevron', size: 14, className: 'ep-select-chevron' }),
+          ),
+          efforts.length > 0 || (expert && expert.reasoningEffort)
+            ? h(
+                'div',
+                { className: 'ep-select-wrap ep-role-effort' },
+                h(
+                  'select',
+                  {
+                    className: 'ep-select ep-select-sm',
+                    value: expert?.reasoningEffort || '',
+                    disabled,
+                    'aria-label': `${title}推理档位`,
+                    onChange: (event) => setEffort(event.target.value || undefined),
+                  },
+                  h('option', { value: '' }, '推理：默认'),
+                  ...efforts.map((effort) => h('option', { key: effort.id, value: effort.id }, `推理：${effort.name ? String(effort.name) : String(effort.id)}`)),
+                  expert?.reasoningEffort && !efforts.some((effort) => effort.id === expert.reasoningEffort)
+                    ? h('option', { value: expert.reasoningEffort }, `推理：${expert.reasoningEffort}（当前值）`)
+                    : null,
+                ),
+                h(Icon, { name: 'chevron', size: 13, className: 'ep-select-chevron' }),
+              )
+            : null,
+        ),
+        h(
+          'p',
+          { className: 'ep-role-hint' },
+          isAuto && firstPanelist
+            ? `当前自动使用：${firstPanelist.label}（${routeOf(firstPanelist)}）`
+            : isAuto
+              ? '还没有取证阵容；先在 ① 里选至少 1 位。'
+              : route
+                ? `当前：${routeOf(expert)}`
+                : allowAuto
+                  ? '还没有取证阵容；先在 ① 里选至少 1 位。'
+                  : '不指定时，指派单会写「当前会话模型」。',
+        ),
+      );
+    }
+
+    function BudgetControl({ cfg, onSave }) {
+      const stepPresets = [20, 30, 45, 60, 90];
+      const timePresets = [600, 900, 1200, 1800, 2700];
+      const steps = cfg.maxStepsPerExpert || 30;
+      const timeout = cfg.expertTimeoutSeconds || 1800;
+      const stepChoices = stepPresets.includes(steps) ? stepPresets : [...stepPresets, steps].sort((a, b) => a - b);
+      const timeChoices = timePresets.includes(timeout) ? timePresets : [...timePresets, timeout].sort((a, b) => a - b);
+
+      return h(
+        'div',
+        { className: 'ep-budget' },
+        h(
+          'div',
+          { className: 'ep-budget-item' },
+          h('div', { className: 'ep-budget-title' }, `单次专家步数预算 · 当前 ${steps} 步`),
+          h(
+            'div',
+            { className: 'ep-chips' },
+            ...stepChoices.map((value) =>
+              h(
+                'button',
+                {
+                  key: value,
+                  type: 'button',
+                  className: `ep-chip${steps === value ? ' ep-chip-on' : ''}`,
+                  onClick: () => onSave({ ...cfg, maxStepsPerExpert: value }),
+                  'aria-pressed': steps === value,
+                },
+                `${value} 步`,
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'ep-budget-preview' },
+            h('div', { className: 'ep-budget-bar' },
+              h('span', { className: 'ep-budget-marker', style: { left: '60%' }, title: '60% 开始提示收口' }),
+              h('span', { className: 'ep-budget-marker ep-budget-marker-lock', style: { left: '100%' }, title: '100% 锁定工具' }),
+            ),
+            h('div', { className: 'ep-budget-legend' }, h('span', null, '0'), h('span', { className: 'ep-budget-legend-nudge' }, '60% 提示收口'), h('span', { className: 'ep-budget-legend-lock' }, '100% 锁定')),
+          ),
+          h('p', { className: 'ep-budget-hint' }, '达到 60% 时注入收口提示；达到 100% 时锁定取证类工具，只允许输出结论。'),
+        ),
+        h(
+          'div',
+          { className: 'ep-budget-item' },
+          h('div', { className: 'ep-budget-title' }, `单次有效工时上限 · 当前 ${Math.round(timeout / 60)} 分钟`),
+          h(
+            'div',
+            { className: 'ep-chips' },
+            ...timeChoices.map((value) =>
+              h(
+                'button',
+                {
+                  key: value,
+                  type: 'button',
+                  className: `ep-chip${timeout === value ? ' ep-chip-on' : ''}`,
+                  onClick: () => onSave({ ...cfg, expertTimeoutSeconds: value }),
+                  'aria-pressed': timeout === value,
+                },
+                `${Math.round(value / 60)} 分钟`,
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'ep-budget-preview' },
+            h('div', { className: 'ep-budget-bar ep-budget-bar-time' },
+              h('span', { className: 'ep-budget-marker ep-budget-marker-lock', style: { left: '70%' }, title: '有效工时 70% 锁定工具' }),
+            ),
+            h('div', { className: 'ep-budget-legend' }, h('span', null, '0'), h('span', { className: 'ep-budget-legend-lock' }, '70% 锁定工具'), h('span', null, '100%')),
+          ),
+          h('p', { className: 'ep-budget-hint' }, '有效工时不含工具执行等待；达到 70% 时置位收口锁，强制专家先输出结论。'),
+        ),
+      );
+    }
+
+    function PipelinePreview({ cfg, onJump }) {
+      const first = (cfg.panelists || [])[0];
+      const reviewer = cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : first;
+      const final = cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : first;
+      const items = [
+        { id: 'draft', title: '独立取证', value: `${(cfg.panelists || []).length} 位 · ${first ? `${first.label}${(cfg.panelists || []).length > 1 ? ' 等' : ''}` : '未配置'}` },
+        { id: 'review', title: '交叉互审', value: reviewer ? reviewer.label : '跟随第一位取证专家' },
+        { id: 'arbiter', title: '终裁定稿', value: cfg.enableArbiter === false ? '已关闭' : final ? final.label : '跟随第一位取证专家', off: cfg.enableArbiter === false },
+      ];
+      return h(
+        'div',
+        { className: 'ep-pipe' },
+        ...items.map((item, index) =>
+          h(
+            'button',
+            { key: item.id, type: 'button', className: `ep-pipe-item${item.off ? ' ep-pipe-item-off' : ''}`, onClick: () => onJump(item.id) },
+            h('span', { className: 'ep-pipe-index' }, String(index + 1)),
+            h('span', { className: 'ep-pipe-copy' }, h('strong', null, item.title), h('span', null, item.value)),
+          ),
+        ),
+      );
+    }
+
+    function SettingsView({ cfg, hostCatalog, onSave, saveState, onRetrySave, focusSection }) {
+      const modelOptions = React.useMemo(() => flattenHostModels(hostCatalog.groups), [hostCatalog.groups]);
+      const modelGroups = React.useMemo(() => hostModelGroups(hostCatalog.groups), [hostCatalog.groups]);
+      const searchRef = React.useRef(null);
+      const firstPanelist = (cfg.panelists || [])[0];
+      const finalExpert = cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : firstPanelist || UNSET_EXPERT;
+      const reviewer = cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : firstPanelist || UNSET_EXPERT;
+      const finalAuto = cfg.finalAuto === true || !(cfg.finalExpert && cfg.finalExpert.model);
+      const reviewerAuto = cfg.reviewerAuto === true || !(cfg.reviewer && cfg.reviewer.model);
+      const worker = cfg.workerModel && cfg.workerModel.model ? cfg.workerModel : UNSET_EXPERT;
+      const reduced = useReducedMotion();
+
+      const jump = React.useCallback(
+        (id) => {
+          const target = document.getElementById(`ep-section-${id}`);
+          if (!target) return;
+          try {
+            target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+          } catch {
+            target.scrollIntoView();
+          }
+        },
+        [reduced],
+      );
+
+      React.useEffect(() => {
+        if (focusSection !== 'draft') return;
+        const timer = setTimeout(() => {
+          jump('draft');
+          try {
+            searchRef.current?.focus();
+          } catch {
+            /* ignore */
+          }
+        }, 80);
+        return () => clearTimeout(timer);
+      }, [focusSection, jump]);
+
+      return h(
+        'section',
+        { className: 'ep-settings ep-enter' },
+        h(
+          'header',
+          { className: 'ep-settings-head' },
+          h('div', null, h('h2', null, '设置'), h('p', null, '未配置前不会启动任何模型。')),
+          h(SaveStatusPill, { state: saveState, onRetry: onRetrySave }),
+        ),
+        h(PipelinePreview, { cfg, onJump: jump }),
+        h(
+          'section',
+          { className: 'ep-settings-section', id: 'ep-section-draft' },
+          h(SectionHead, {
+            index: '①',
+            title: '取证阵容',
+            desc: '并行独立取证，只读；数量等于并行数。顺序决定默认互审/终裁与灾备优先级。',
+            meta: '必填',
+          }),
+          h(RosterSection, { cfg, hostCatalog, onSave, searchRef }),
+        ),
+        h(
+          'section',
+          { className: 'ep-settings-section', id: 'ep-section-review' },
+          h(SectionHead, { index: '②', title: '交叉互审', desc: '固定开启。互审官逐条核对证据、推翻错误结论，收敛出唯一执行方案。' }),
+          h(RolePicker, {
+            title: '互审官',
+            desc: '只读 · 单轮 · 严格防卡死',
+            icon: 'eye',
+            expert: reviewer,
+            firstPanelist,
+            modelOptions,
+            modelGroups,
+            onSave: (next) => onSave({ ...cfg, reviewerAuto: !next || !next.provider || !next.model, reviewer: next || { label: '', provider: '', model: '' } }),
+            allowAuto: true,
+            auto: reviewerAuto,
+            autoLabel: firstPanelist ? `跟随第一位取证专家（${firstPanelist.label}）` : '跟随第一位取证专家',
+          }),
+        ),
+        h(
+          'section',
+          { className: 'ep-settings-section', id: 'ep-section-arbiter' },
+          h(SectionHead, { index: '③', title: '终裁定稿', desc: '终裁专家最终把关，并下发《裁决与后续工作部署指派单》。' }),
+          h(Switch, {
+            checked: cfg.enableArbiter !== false,
+            onChange: (checked) => onSave({ ...cfg, enableArbiter: checked }),
+            label: '启用终裁专家',
+            description: cfg.enableArbiter !== false ? '互审收敛后，再由终裁专家定稿' : '关闭后，互审结果直接作为最终指派单',
+          }),
+          h(
+            Collapse,
+            { open: cfg.enableArbiter !== false },
+            h(RolePicker, {
+              title: '终裁专家',
+              desc: '可写 · 步数与有效工时双熔断',
+              icon: 'gavel',
+              expert: finalExpert,
+              firstPanelist,
+              modelOptions,
+              modelGroups,
+              onSave: (next) => onSave({ ...cfg, finalAuto: !next || !next.provider || !next.model, finalExpert: next || { label: '', provider: '', model: '' } }),
+              allowAuto: true,
+              auto: finalAuto,
+              autoLabel: firstPanelist ? `跟随第一位取证专家（${firstPanelist.label}）` : '跟随第一位取证专家',
+            }),
+          ),
+          cfg.enableArbiter === false
+            ? h('p', { className: 'ep-inline-note' }, h(Icon, { name: 'check', size: 13 }), '终裁已关闭：流程只跑 ① 取证 → ② 互审，更快更省。')
+            : null,
+        ),
+        h(
+          'section',
+          { className: 'ep-settings-section', id: 'ep-section-worker' },
+          h(SectionHead, { index: '·', title: '日常主力（可选）', desc: '指派单的回交目标；不改变流水线执行。' }),
+          h(RolePicker, {
+            title: '日常主力模型',
+            desc: '仅用于指派单抬头与交接口径',
+            icon: 'terminal',
+            expert: worker,
+            firstPanelist,
+            modelOptions,
+            modelGroups,
+            onSave: (next) => onSave({ ...cfg, workerModel: next }),
+            allowAuto: false,
+            emptyLabel: '不指定（使用当前会话模型）',
+          }),
+        ),
+        h(
+          'section',
+          { className: 'ep-settings-section', id: 'ep-section-budget' },
+          h(SectionHead, { index: '·', title: '门禁与收口', desc: '系统用硬性预算保证每次召唤都有结论，不会无限跑下去。' }),
+          h(Switch, {
+            checked: cfg.requireApproval !== false,
+            onChange: (checked) => onSave({ ...cfg, requireApproval: checked }),
+            label: '启动前人工确认',
+            description: cfg.requireApproval !== false ? '主力模型主动申请时，弹一次极简确认卡；你手动 /expert 不弹' : '召唤即刻执行，零弹窗（更省事，也更容易误触）',
+          }),
+          h(BudgetControl, { cfg, onSave }),
+        ),
+        h(
+          'footer',
+          { className: 'ep-settings-foot' },
+          h('span', null, h(Icon, { name: 'shield', size: 12 }), '未配置阵容时，/expert、@专家 与 consult_expert_panel 都不会启动任何模型。'),
+        ),
+      );
+    }
+
+    async function callHostApi(path, method = 'GET', body, timeoutMs = 12000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(`/expert-panel/api/${path}`, {
+          method,
+          headers: { 'x-expert-panel-request': '1', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          signal: controller.signal,
+        });
+        const text = await res.text().catch(() => '');
+        let data = {};
+        try {
+          data = text ? JSON.parse(text) : {};
+        } catch {
+          data = { error: text || `HTTP ${res.status}` };
+        }
+        if (!res.ok) {
+          const error = new Error(data?.error || `HTTP ${res.status}`);
+          error.status = res.status;
+          error.data = data;
+          throw error;
+        }
+        return data;
+      } catch (error) {
+        if (error?.name === 'AbortError') throw new Error('请求超时，请稍后重试');
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function stageFromRuns(id, list, optional = false) {
+      const runs = Array.isArray(list) ? list : [];
+      const eventsOf = (run) => (Array.isArray(run.failoverHistory) ? run.failoverHistory : run.failover ? [run.failover] : []);
+      const activityOf = (run) => run.activity || 'completed';
+      const concluded = (run) => {
+        const activity = activityOf(run);
+        if (activity === 'completed') return true;
+        if (['aborted', 'max-tokens', 'max-steps', 'timeout'].includes(activity)) return run.emptyConclusion !== true;
+        return false;
+      };
+      const edges = new Map();
+      for (const run of runs) {
+        for (const event of eventsOf(run)) {
+          if (event?.from && event?.to) edges.set(event.from, event.to);
+        }
+      }
+      const concludedRoutes = new Set(runs.filter(concluded).map((run) => run.route).filter(Boolean));
+      const recovered = (run) => {
+        const sources = eventsOf(run).filter((event) => event?.role === 'source' && event.from && event.to);
+        let route = sources.length > 0 ? sources[sources.length - 1].to : null;
+        const seen = new Set();
+        while (route && !seen.has(route)) {
+          seen.add(route);
+          if (concludedRoutes.has(route)) return true;
+          route = edges.get(route);
+        }
+        return false;
+      };
+      const relevant = runs.filter((run) => !recovered(run));
+      const state =
+        runs.length === 0
+          ? optional
+            ? 'skipped'
+            : 'pending'
+          : relevant.length === 0
+            ? 'done'
+            : relevant.some((run) => activityOf(run) === 'running')
+              ? 'running'
+              : relevant.every(concluded)
+                ? 'done'
+                : relevant.some(concluded)
+                  ? 'degraded'
+                  : relevant.every((run) => activityOf(run) === 'error')
+                    ? 'failed'
+                    : relevant.some((run) => activityOf(run) === 'interrupted')
+                      ? 'interrupted'
+                      : 'degraded';
+      return {
+        id,
+        label: stageLabelOf(id),
+        state,
+        experts: runs.map((run) => ({
+          childId: run.childId,
+          label: run.expert || run.label || '专家',
+          route: run.route || '',
+          activity: run.activity || 'completed',
+          steps: Number(run.steps) || 0,
+          maxSteps: Number(run.maxSteps) || 30,
+          activeWorkMs: Number(run.budget?.activeWorkMs) || 0,
+          timeLocked: run.budget?.timeLocked === true || run.timeLocked === true,
+          stepLocked: run.budget?.stepLocked === true,
+          failover: run.failover || null,
+          failoverHistory: eventsOf(run),
+          emptyConclusion: run.emptyConclusion === true,
+          stageLabel: run.tier || stageLabelOf(id),
+        })),
+      };
+    }
+
+    function makeGroupFromRuns(runId, runs) {
+      const list = Array.isArray(runs) ? [...runs] : [];
+      const byStage = new Map();
+      for (const run of list) {
+        const stage = stageIdOf(run);
+        if (!byStage.has(stage)) byStage.set(stage, []);
+        byStage.get(stage).push(run);
+      }
+      const tiers = new Set(list.map((run) => run.tier));
+      const followup = tiers.has('追问') || byStage.has('followup');
+      const stageIds = followup
+        ? ['followup']
+        : list.length > 1 || tiers.has('互审') || tiers.has('终裁')
+          ? ['draft', 'review', 'arbiter']
+          : [stageIdOf(list[0] || {})];
+      const stages = stageIds.map((id) => {
+        const optional = id === 'arbiter' && !byStage.has('arbiter') && list.length > 1 && !tiers.has('终裁');
+        return stageFromRuns(id, byStage.get(id) || [], optional);
+      });
+      const anyRunning = list.some((run) => run.activity === 'running');
+      const anyError = list.length > 0 && list.every((run) => run.activity === 'error');
+      const startedAt = list.reduce((min, run) => Math.min(min, Number(run.startedAt) || Number(run.createdAt) || Date.now()), Number.POSITIVE_INFINITY);
+      const finishedAt = list.reduce((max, run) => Math.max(max, (Number(run.createdAt) || 0) + (Number(run.durationMs) || 0)), 0);
+      return {
+        runId,
+        sessionId: list[0]?.sessionId || '',
+        sessionTitle: list[0]?.sessionTitle || '',
+        summary: list[0]?.summary || '',
+        tier: followup ? 'followup' : tiers.has('终裁') ? 'review' : 'review',
+        status: anyRunning ? 'running' : anyError ? 'error' : 'completed',
+        startedAt: Number.isFinite(startedAt) ? startedAt : Date.now(),
+        finishedAt: finishedAt || null,
+        stages,
+        runs: list,
+        single: list.length === 1,
+        failoverCount: (() => {
+          const events = new Set();
+          for (const run of list) {
+            for (const event of Array.isArray(run.failoverHistory) ? run.failoverHistory : run.failover ? [run.failover] : []) {
+              if (event?.from && event?.to) events.add(`${event.from}->${event.to}@${event.at || ''}`);
+            }
+          }
+          return events.size;
+        })(),
+        timeLocked: list.some((run) => run.budget?.timeLocked || run.timeLocked),
+        stepLocked: list.some((run) => run.budget?.stepLocked),
+        emptyConclusion: list.some((run) => run.emptyConclusion),
+      };
+    }
+
+    function finalizeGroup(group) {
+      const runs = Array.isArray(group.runs)
+        ? [...group.runs].sort((a, b) => {
+            const order = { draft: 0, review: 1, arbiter: 2, followup: 3 };
+            const delta = (order[stageIdOf(a)] ?? 9) - (order[stageIdOf(b)] ?? 9);
+            return delta !== 0 ? delta : (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0);
+          })
+        : [];
+      const stageExperts = (Array.isArray(group.stages) ? group.stages : []).flatMap((stage) =>
+        (Array.isArray(stage.experts) ? stage.experts : []).map((expert) => ({ ...expert, stageId: stage.id, stageLabel: stage.label })),
+      );
+      const experts = stageExperts.length > 0
+        ? stageExperts
+        : runs.map((run) => ({
+            childId: run.childId,
+            label: run.expert || '专家',
+            route: run.route || '',
+            activity: run.activity || 'completed',
+            steps: Number(run.steps) || 0,
+            maxSteps: Number(run.maxSteps) || 30,
+            activeWorkMs: Number(run.budget?.activeWorkMs) || 0,
+            timeLocked: run.budget?.timeLocked === true,
+            stepLocked: run.budget?.stepLocked === true,
+            failover: run.failover || null,
+            failoverHistory: Array.isArray(run.failoverHistory) ? run.failoverHistory : run.failover ? [run.failover] : [],
+            emptyConclusion: run.emptyConclusion === true,
+            stageId: stageIdOf(run),
+            stageLabel: stageLabelOf(stageIdOf(run)),
+          }));
+      const finalRun =
+        runs.find((run) => stageIdOf(run) === 'arbiter' && run.responsePreview) ||
+        runs.find((run) => stageIdOf(run) === 'review' && run.responsePreview) ||
+        [...runs].reverse().find((run) => run.responsePreview);
+      const finalStageExpert = (Array.isArray(group.stages) ? group.stages : [])
+        .find((stage) => stage.id === 'arbiter')
+        ?.experts?.[0];
+      const anyRunning = runs.some((run) => run.activity === 'running') || group.status === 'running';
+      const startedAt = Number(group.startedAt) || Number(runs[0]?.startedAt) || Number(runs[0]?.createdAt) || Date.now();
+      const finishedAt = Number(group.finishedAt) || (runs.length > 0 ? Math.max(...runs.map((run) => (Number(run.createdAt) || 0) + (Number(run.durationMs) || 0))) : 0);
+      const durationMs = finishedAt > startedAt ? finishedAt - startedAt : Math.max(0, ...runs.map((run) => Number(run.durationMs) || 0));
+      const unique = new Set();
+      let steps = 0;
+      let tokens = 0;
+      for (const run of runs) {
+        if (unique.has(run.childId)) continue;
+        unique.add(run.childId);
+        steps += Number(run.steps) || 0;
+        tokens += Number(run.totalTokens) || 0;
+      }
+      if (runs.length === 0) {
+        for (const expert of experts) steps += Number(expert.steps) || 0;
+      }
+      const failoverEvents = new Set();
+      for (const run of runs) {
+        for (const event of Array.isArray(run.failoverHistory) ? run.failoverHistory : run.failover ? [run.failover] : []) {
+          if (event?.from && event?.to) failoverEvents.add(`${event.from}->${event.to}@${event.at || ''}`);
+        }
+      }
+      for (const expert of experts) {
+        for (const event of Array.isArray(expert.failoverHistory) ? expert.failoverHistory : expert.failover ? [expert.failover] : []) {
+          if (event?.from && event?.to) failoverEvents.add(`${event.from}->${event.to}@${event.at || ''}`);
+        }
+      }
+      const failoverCount = Number(group.failoverCount) || failoverEvents.size;
+      const activeStage = (Array.isArray(group.stages) ? group.stages : []).find((stage) => stage.state === 'running');
+      return {
+        ...group,
+        runs,
+        experts,
+        finalRun,
+        finalText: finalRun?.responsePreview || '',
+        finalChildId: finalRun?.childId || finalStageExpert?.childId || experts[0]?.childId || '',
+        promptText: runs.find((run) => run.promptPreview)?.promptPreview || '',
+        steps,
+        tokens,
+        durationMs,
+        failoverCount,
+        isLive: anyRunning,
+        status: anyRunning ? 'running' : group.status === 'error' ? 'error' : group.status === 'degraded' ? 'degraded' : 'completed',
+        sessionTitle: group.sessionTitle || runs[0]?.sessionTitle || '',
+        summary: group.summary || runs[0]?.summary || runs[0]?.sessionTitle || '',
+        activeStage: activeStage ? activeStage.id : null,
+        emptyConclusion: Boolean(group.emptyConclusion) || runs.some((run) => run.emptyConclusion),
+      };
+    }
+
+    function groupRuns(runs, runGroups) {
+      const list = Array.isArray(runs) ? runs : [];
+      const hostGroups = Array.isArray(runGroups) ? runGroups : [];
+      const byRunId = new Map();
+      for (const group of hostGroups) {
+        if (!group || !group.runId) continue;
+        byRunId.set(group.runId, { ...group, runs: [] });
+      }
+      const ungrouped = [];
+      for (const run of list) {
+        const group = run.runId ? byRunId.get(run.runId) : undefined;
+        if (group) group.runs.push(run);
+        else ungrouped.push(run);
+      }
+      const extra = new Map();
+      for (const run of ungrouped) {
+        const key = run.runId || `single:${run.childId}`;
+        if (!extra.has(key)) extra.set(key, []);
+        extra.get(key).push(run);
+      }
+      for (const [key, runList] of extra) {
+        if (byRunId.has(key)) continue;
+        byRunId.set(key, makeGroupFromRuns(key, runList));
+      }
+      return [...byRunId.values()]
+        .map(finalizeGroup)
+        .filter((group) => group.experts.length > 0 || group.runs.length > 0 || (Array.isArray(group.experts) && group.experts.length > 0))
+        .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+    }
+
+
+    function inlineMarkdown(text, prefix) {
+      const value = String(text ?? '');
+      const parts = value.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter((part) => part !== '');
+      return parts.map((part, index) => {
+        if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+          return h('strong', { key: `${prefix}-b-${index}` }, part.slice(2, -2));
+        }
+        if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+          return h('code', { key: `${prefix}-c-${index}` }, part.slice(1, -1));
+        }
+        return h(React.Fragment, { key: `${prefix}-t-${index}` }, part);
+      });
+    }
+
+    function Markdown({ text, className }) {
+      const source = String(text ?? '').replace(/\r\n/g, '\n');
+      const lines = source.split('\n');
+      const blocks = [];
+      let index = 0;
+      let key = 0;
+      const isSpecial = (line) =>
+        /^```/.test(line) ||
+        /^#{1,3}\s+/.test(line) ||
+        /^---+$/.test(line.trim()) ||
+        /^\s*[-*]\s+/.test(line) ||
+        /^\s*\d+\.\s+/.test(line) ||
+        /^\s*\|/.test(line);
+
+      while (index < lines.length) {
+        const line = lines[index];
+        if (line.trim() === '') {
+          index += 1;
+          continue;
+        }
+        if (/^```/.test(line.trim())) {
+          const code = [];
+          index += 1;
+          while (index < lines.length && !/^```/.test(lines[index].trim())) {
+            code.push(lines[index]);
+            index += 1;
+          }
+          index += 1;
+          blocks.push(h('pre', { key: `code-${key++}` }, h('code', null, code.join('\n'))));
+          continue;
+        }
+        if (/^#{1,3}\s+/.test(line)) {
+          const match = line.match(/^(#{1,3})\s+(.*)$/);
+          const level = match[1].length;
+          blocks.push(h(`h${Math.min(4, level + 1)}`, { key: `h-${key++}` }, inlineMarkdown(match[2], `h-${key}`)));
+          index += 1;
+          continue;
+        }
+        if (/^---+$/.test(line.trim())) {
+          blocks.push(h('hr', { key: `hr-${key++}` }));
+          index += 1;
+          continue;
+        }
+        if (/^\s*\|/.test(line)) {
+          const rows = [];
+          while (index < lines.length && /^\s*\|/.test(lines[index])) {
+            rows.push(lines[index].trim());
+            index += 1;
+          }
+          const cells = rows
+            .map((row) => row.replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim()))
+            .filter((row) => !row.every((cell) => /^:?-{2,}:?$/.test(cell)));
+          if (cells.length > 0) {
+            const [head, ...body] = cells;
+            blocks.push(
+              h(
+                'div',
+                { key: `table-${key++}`, className: 'ep-md-table-wrap' },
+                h(
+                  'table',
+                  null,
+                  h('thead', null, h('tr', null, ...head.map((cell, i) => h('th', { key: i }, inlineMarkdown(cell, `th-${i}`))))),
+                  h('tbody', null, ...body.map((row, r) => h('tr', { key: r }, ...row.map((cell, c) => h('td', { key: c }, ...String(cell).split('<br>').flatMap((part, p) => (p === 0 ? [inlineMarkdown(part, `td-${r}-${c}-${p}`)] : [h('br', { key: `br-${r}-${c}-${p}` }), inlineMarkdown(part, `td-${r}-${c}-${p}`)]))))))),
+                ),
+              ),
+            );
+          }
+          continue;
+        }
+        if (/^\s*[-*]\s+/.test(line)) {
+          const items = [];
+          while (index < lines.length && /^\s*[-*]\s+/.test(lines[index])) {
+            items.push(lines[index].replace(/^\s*[-*]\s+/, ''));
+            index += 1;
+          }
+          blocks.push(h('ul', { key: `ul-${key++}` }, ...items.map((item, i) => h('li', { key: i }, inlineMarkdown(item, `li-${i}`)))));
+          continue;
+        }
+        if (/^\s*\d+\.\s+/.test(line)) {
+          const items = [];
+          while (index < lines.length && /^\s*\d+\.\s+/.test(lines[index])) {
+            items.push(lines[index].replace(/^\s*\d+\.\s+/, ''));
+            index += 1;
+          }
+          blocks.push(h('ol', { key: `ol-${key++}` }, ...items.map((item, i) => h('li', { key: i }, inlineMarkdown(item, `oli-${i}`)))));
+          continue;
+        }
+        const paragraph = [];
+        while (index < lines.length && lines[index].trim() !== '' && !isSpecial(lines[index])) {
+          paragraph.push(lines[index]);
+          index += 1;
+        }
+        if (paragraph.length > 0) {
+          blocks.push(h('p', { key: `p-${key++}` }, inlineMarkdown(paragraph.join('\n'), `p-${key}`)));
+        } else {
+          index += 1;
+        }
+      }
+      return h('div', { className: ['ep-md', className].filter(Boolean).join(' ') }, ...blocks);
+    }
+
+    function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, onCopyTrigger, onOpenSettings }) {
+      const ref = React.useRef(null);
+      const disabled = Boolean(disabledReason);
+      const first = (cfg.panelists || [])[0];
+      const reviewer = cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : first;
+      const final = cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : first;
+      return h(
+        'section',
+        { className: 'ep-composer ep-rise' },
+        h(
+          'div',
+          { className: 'ep-composer-head' },
+          h('span', { className: 'ep-composer-title' }, h(Icon, { name: 'spark', size: 15 }), '发起一次多轮评审'),
+          h(
+            'button',
+            { type: 'button', className: 'ep-composer-preset', onClick: onOpenSettings, title: '打开设置调整阵容' },
+            h('span', null, `① ${(cfg.panelists || []).length} 位取证`),
+            h(Icon, { name: 'chevronRight', size: 12 }),
+            h('span', null, `② ${reviewer?.label || '互审'}`),
+            cfg.enableArbiter !== false ? h(Icon, { name: 'chevronRight', size: 12 }) : null,
+            cfg.enableArbiter !== false ? h('span', null, `③ ${final?.label || '终裁'}`) : h('span', { className: 'ep-composer-off' }, '终裁已关闭'),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'ep-composer-body' },
+          h('textarea', {
+            ref,
+            className: 'ep-textarea',
+            rows: 2,
+            value: text,
+            placeholder: '描述卡点、报错或方案分歧；也可以在对话里直接说「@专家 帮我看看」…',
+            onChange: (event) => onText(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
+                event.preventDefault();
+                onSubmit();
+              }
+            },
+            'aria-label': '描述要评审的问题',
+            disabled: disabled || busy,
+          }),
+          h(
+            'div',
+            { className: 'ep-composer-actions' },
+            h(Button, { variant: 'ghost', size: 'sm', icon: 'copy', onClick: onCopyTrigger, children: '复制 @专家' }),
+            h(Button, {
+              variant: 'primary',
+              size: 'md',
+              icon: 'play',
+              loading: busy,
+              disabled: disabled || !text.trim(),
+              onClick: onSubmit,
+              children: '发起评审',
+            }),
+          ),
+        ),
+        disabledReason
+          ? h('p', { className: 'ep-composer-hint ep-composer-hint-warn' }, h(Icon, { name: 'alert', size: 12 }), disabledReason)
+          : h('p', { className: 'ep-composer-hint' }, 'Enter 发起 · Shift+Enter 换行 · 全程有步数与有效工时收口保护'),
+      );
+    }
+
+    function LiveStrip({ groups, onStopAll, busy }) {
+      const now = useNow(1000, groups.length > 0);
+      const first = groups[0];
+      const elapsed = first ? Math.max(0, now - (first.startedAt || now)) : 0;
+      const stage = first?.activeStage ? stageLabelOf(first.activeStage) : '准备中';
+      return h(
+        'section',
+        { className: 'ep-live-strip ep-rise' },
+        h('span', { className: 'ep-live-dot' }),
+        h(
+          'div',
+          { className: 'ep-live-copy' },
+          h('strong', null, `评审进行中 · ${groups.length} 个批次`),
+          h('span', null, `${stage} · 已运行 ${formatDuration(elapsed)} · 预算与收口保护已开启`),
+        ),
+        h(
+          'div',
+          { className: 'ep-live-actions' },
+          h(Button, { variant: 'ghost', size: 'sm', icon: 'layers', onClick: () => document.getElementById('ep-live-runs')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), children: '查看进度' }),
+          h(ConfirmButton, { label: '全部收尾', confirmLabel: '停止所有运行中的专家；已产出的证据会保留并汇总。确定？', onConfirm: onStopAll, busy, icon: 'stop', size: 'sm' }),
+        ),
+      );
+    }
+
+    function ExpertRow({ expert, source, run, cfg, live, onOpen }) {
+      const failover = expert.failover || run?.failover;
+      const isSource = failover && failover.role === 'source';
+      const failoverHistory = Array.isArray(expert.failoverHistory)
+        ? expert.failoverHistory
+        : Array.isArray(run?.failoverHistory)
+          ? run.failoverHistory
+          : failover
+            ? [failover]
+            : [];
+      const failoverSources = failoverHistory.filter((event) => event?.role === 'source' && event.from && event.to);
+      const failoverTitle = failoverSources.length > 0
+        ? failoverSources.map((event) => `原路由 ${event.from} 首步无输出（${event.reason || 'error'}），已自动切换至 ${event.to}`).join('\n')
+        : '';
+      const steps = Number(expert.steps) || 0;
+      const maxSteps = Number(expert.maxSteps) || cfg.maxStepsPerExpert || 30;
+      const activeWorkMs = Number(expert.activeWorkMs) || 0;
+      const timeoutMs = (cfg.expertTimeoutSeconds || 1800) * 1000;
+      const stepLocked = expert.stepLocked === true || steps >= maxSteps;
+      const timeLocked = expert.timeLocked === true;
+      const running = expert.activity === 'running';
+      const locked = running && (stepLocked || timeLocked);
+      const tool = run?.currentTool || '';
+      return h(
+        'div',
+        { className: `ep-expert-row${running ? ' ep-expert-row-live' : ''}${isSource ? ' ep-expert-row-source' : ''}` },
+        h(
+          'div',
+          { className: 'ep-expert-main' },
+          h(
+            'div',
+            { className: 'ep-expert-top' },
+            h(StatusDot, { status: locked ? 'locked' : expert.activity || (running ? 'running' : 'completed') }),
+            h('span', { className: 'ep-expert-name' }, expert.label || '专家'),
+            h('code', { className: 'ep-expert-route', title: expert.route }, shortRoute(expert.route)),
+            failover && !isSource
+              ? h(Pill, { tone: 'warn', icon: 'route', title: failoverTitle || `原路由 ${failover.from} 首步无输出（${failover.reason || 'error'}），已自动切换至 ${failover.to}` }, '路由灾备')
+              : null,
+            failover && !isSource ? h('span', { className: 'ep-expert-failover-note' }, `接替 ${shortRoute(failover.from)}`) : null,
+            isSource ? h(Pill, { tone: 'muted', icon: 'route', title: failoverTitle || undefined }, '原路由失败') : null,
+            isSource && failover?.to ? h('span', { className: 'ep-expert-failover-note' }, `→ ${shortRoute(failover.to)} 接替`) : null,
+            running && tool
+              ? h('span', { className: `ep-tool-chip${locked ? ' ep-tool-chip-locked' : ''}` }, h('span', { className: 'ep-tool-dot' }), locked ? `收尾中：${tool}` : tool)
+              : running
+                ? h('span', { className: `ep-tool-chip ep-tool-idle${locked ? ' ep-tool-chip-locked' : ''}` }, locked ? '正在收口' : '推理中')
+                : null,
+            !running ? h('span', { className: 'ep-expert-done' }, expert.activity === 'error' ? '失败' : '已完成') : null,
+          ),
+          live && running
+            ? h(
+                'div',
+                { className: 'ep-expert-meters' },
+                h(Meter, {
+                  label: '步数',
+                  value: steps,
+                  max: maxSteps,
+                  marker: 0.6,
+                  locked: stepLocked,
+                  tone: stepLocked ? 'warn' : 'accent',
+                  formatValue: (value, max) => `${Math.round(value)} / ${Math.round(max)} 步`,
+                  hint: '60% 提示收口 · 100% 锁定工具',
+                }),
+                h(Meter, {
+                  label: '有效工时',
+                  value: activeWorkMs,
+                  max: timeoutMs,
+                  marker: 0.7,
+                  locked: timeLocked,
+                  tone: timeLocked ? 'warn' : 'muted',
+                  lockLabel: '70% 锁工具',
+                  formatValue: (value, max) => `${formatCompactDuration(value)} / ${formatCompactDuration(max)}`,
+                  hint: '有效工时不含工具等待 · 70% 锁定工具',
+                }),
+                stepLocked || timeLocked
+                  ? h('span', { className: 'ep-expert-lockline' }, h(Icon, { name: 'lock', size: 11 }), stepLocked ? '步数已达上限，正在收口' : '有效工时已达 70%，正在收口')
+                  : null,
+              )
+            : h(
+                'div',
+                { className: 'ep-expert-meters ep-expert-meters-static' },
+                h('span', null, `${steps} 步`),
+                h('span', null, formatCompactDuration(Number(run?.durationMs) || activeWorkMs)),
+                h('span', null, formatTokens(Number(run?.totalTokens) || 0) + ' tok'),
+                failover && !isSource ? h('span', { className: 'ep-expert-failover-note' }, `${shortRoute(failover.from)} → ${shortRoute(failover.to)}`) : null,
+              ),
+        ),
+        h(IconButton, { icon: 'external', label: `打开 ${expert.label || '专家'} 子会话`, onClick: () => onOpen(expert.childId), size: 14 }),
+        source
+          ? h(
+              'div',
+              { className: 'ep-expert-source' },
+              h(Icon, { name: 'route', size: 11 }),
+              h('span', null, `原路由 ${source.label || '专家'} 首步无输出（${source.failover?.reason || 'error'}）`),
+              h('button', { type: 'button', className: 'ep-expert-source-link', onClick: () => onOpen(source.childId) }, '查看原路由轨迹'),
+            )
+          : null,
+      );
+    }
+
+    function FollowupComposer({ group, experts, target, onTarget, text, onText, onSend, busy, error, onClose }) {
+      const ref = React.useRef(null);
+      React.useEffect(() => {
+        const focus = () => {
+          try {
+            const target = document.querySelector('.ep-followup-input');
+            target?.focus({ preventScroll: true });
+          } catch {
+            /* ignore */
+          }
+        };
+        focus();
+        const timer = setTimeout(focus, 280);
+        return () => clearTimeout(timer);
+      }, []);
+      return h(
+        'div',
+        { className: 'ep-followup' },
+        h(
+          'div',
+          { className: 'ep-followup-targets', role: 'tablist', 'aria-label': '选择追问对象' },
+          ...experts.map((expert) =>
+            h(
+              'button',
+              {
+                key: expert.childId,
+                type: 'button',
+                role: 'tab',
+                'aria-selected': target === expert.childId,
+                className: `ep-target-chip${target === expert.childId ? ' ep-target-chip-on' : ''}`,
+                onClick: () => onTarget(expert.childId),
+              },
+              `${expert.label || '专家'}${expert.stageId ? ` · ${shortStageLabel(expert.stageId)}` : expert.stageLabel ? ` · ${expert.stageLabel}` : ''}`,
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'ep-followup-row' },
+          h('textarea', {
+            ref,
+            autoFocus: true,
+            rows: 2,
+            className: 'ep-textarea ep-followup-input',
+            placeholder: '补充约束或追问本次评审（Enter 发送，Esc 取消）',
+            value: text,
+            onChange: (event) => onText(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                onClose();
+              } else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
+                event.preventDefault();
+                onSend();
+              }
+            },
+            disabled: busy,
+          }),
+          h(Button, { variant: 'primary', size: 'sm', icon: 'message', loading: busy, disabled: !text.trim() || !target, onClick: onSend, children: '发送追问' }),
+          h(Button, { variant: 'ghost', size: 'sm', onClick: onClose, children: '取消' }),
+        ),
+        error ? h('p', { className: 'ep-followup-error' }, h(Icon, { name: 'alert', size: 12 }), error) : null,
+      );
+    }
+
+    function RunCard({ group, cfg, live, currentSessionId, onOpen, onStop, onStopAll, onFollowup, onCopy, onRetry, toast }) {
+      const [expanded, setExpanded] = React.useState(false);
+      const [detailTab, setDetailTab] = React.useState('verdict');
+      const [selectedChild, setSelectedChild] = React.useState(group.finalChildId || group.experts[0]?.childId || '');
+      const [detailByChild, setDetailByChild] = React.useState({});
+      const [detailLoading, setDetailLoading] = React.useState('');
+      const [detailError, setDetailError] = React.useState('');
+      const [followupOpen, setFollowupOpen] = React.useState(false);
+      const [followupText, setFollowupText] = React.useState('');
+      const [followupTarget, setFollowupTarget] = React.useState(group.finalChildId || group.experts[0]?.childId || '');
+      const [followupBusy, setFollowupBusy] = React.useState(false);
+      const [followupError, setFollowupError] = React.useState('');
+      const [copied, setCopied] = React.useState('');
+      const now = useNow(1000, live);
+      const runByChild = React.useMemo(() => {
+        const map = new Map();
+        for (const run of Array.isArray(group.runs) ? group.runs : []) map.set(run.childId, run);
+        return map;
+      }, [group.runs]);
+      const experts = Array.isArray(group.experts) ? group.experts : [];
+      const finalText = group.finalText || '';
+      const previewText = finalText.length > 720 ? `${finalText.slice(0, 720).trimEnd()}…` : finalText;
+      const stageTitle = group.activeStage ? stageLabelOf(group.activeStage) : group.single ? stageLabelOf(stageIdOf(group.runs[0] || {})) : '多轮评审';
+      const elapsed = Math.max(0, now - (group.startedAt || now));
+      const degraded = (Array.isArray(group.stages) ? group.stages : []).some((stage) => stage.state === 'degraded');
+      const title = live
+        ? `评审进行中 · ${stageTitle}`
+        : group.status === 'error'
+          ? '评审中断'
+          : degraded
+            ? '评审完成 · 部分专家失败'
+            : group.single
+              ? '历史记录'
+              : '评审完成';
+      const subtitle = group.summary || group.sessionTitle || '多轮评审';
+      const meta = [
+        formatRelative(group.startedAt) || '刚刚',
+        !live && group.durationMs > 0 ? formatDuration(group.durationMs) : '',
+        group.steps > 0 ? `${group.steps} 步` : '',
+        group.tokens > 0 ? `${formatTokens(group.tokens)} tokens` : '',
+        group.failoverCount > 0 ? `${group.failoverCount} 次灾备` : '',
+      ].filter(Boolean);
+
+      const loadDetail = React.useCallback(
+        async (childId) => {
+          if (!childId || detailByChild[childId] || detailLoading === childId) return;
+          setDetailLoading(childId);
+          setDetailError('');
+          try {
+            const data = await callHostApi(`detail?childId=${encodeURIComponent(childId)}`);
+            setDetailByChild((prev) => ({ ...prev, [childId]: data }));
+          } catch (error) {
+            setDetailError(error.message || '无法读取子会话轨迹');
+          } finally {
+            setDetailLoading('');
+          }
+        },
+        [detailByChild, detailLoading],
+      );
+
+      React.useEffect(() => {
+        if (expanded) loadDetail(selectedChild);
+      }, [expanded, selectedChild, loadDetail]);
+
+      React.useEffect(() => {
+        if (!copied) return undefined;
+        const timer = setTimeout(() => setCopied(''), 1600);
+        return () => clearTimeout(timer);
+      }, [copied]);
+
+      const copy = async (text, key, label) => {
+        const ok = await copyText(text);
+        if (ok) {
+          setCopied(key);
+          toast.show(`已复制${label}`, 'ok');
+        } else {
+          toast.show('复制失败，请手动选择文本', 'warn');
+        }
+      };
+
+      const sendFollowup = async () => {
+        if (!followupText.trim() || !followupTarget) return;
+        setFollowupBusy(true);
+        setFollowupError('');
+        const ok = await onFollowup(group, followupTarget, followupText.trim());
+        setFollowupBusy(false);
+        if (ok) {
+          setFollowupText('');
+          setFollowupOpen(false);
+        } else {
+          setFollowupError('发送失败，内容已保留；可重试或打开子会话继续。');
+        }
+      };
+
+      const selectedDetail = detailByChild[selectedChild];
+      const selectedExpert = experts.find((expert) => expert.childId === selectedChild) || experts[0];
+      const baseVisible = live ? experts : experts.slice(0, 6);
+      const sourceForTarget = new Map();
+      for (const target of baseVisible) {
+        const fo = target.failover;
+        if (!fo || fo.role !== 'target' || !fo.from || !fo.to) continue;
+        const source = baseVisible.find(
+          (candidate) =>
+            candidate.childId !== target.childId &&
+            candidate.failover?.role === 'source' &&
+            candidate.failover.from === fo.from &&
+            candidate.failover.to === fo.to,
+        );
+        if (source) sourceForTarget.set(target.childId, source);
+      }
+      const hiddenSources = new Set([...sourceForTarget.values()].map((source) => source.childId));
+      const visibleExperts = baseVisible.filter((expert) => !hiddenSources.has(expert.childId));
+      const hasMoreExperts = experts.length > baseVisible.length;
+      const degradedStage = !live ? (Array.isArray(group.stages) ? group.stages : []).find((stage) => stage.state === 'degraded') : null;
+      const degradedExperts = Array.isArray(degradedStage?.experts) ? degradedStage.experts : [];
+      const degradedDone = degradedExperts.filter((expert) => {
+        if (expert.emptyConclusion === true) return false;
+        return ['completed', 'aborted', 'max-tokens', 'max-steps', 'timeout'].includes(expert.activity);
+      }).length;
+      const degradedFailed = degradedExperts.filter((expert) => expert.activity === 'error').length;
+      const degradedSummary =
+        degradedStage && degradedExperts.length > 0
+          ? `${degradedDone}/${degradedExperts.length} 位已产出结论${degradedFailed > 0 ? `，${degradedFailed} 位失败` : '，其余未完成'}；终裁基于现有材料完成。`
+          : '';
+
+      return h(
+        'article',
+        { className: `ep-run${live ? ' ep-run-live' : ''}${group.status === 'error' ? ' ep-run-error' : ''} ep-rise`, 'aria-busy': live ? true : undefined },
+        h(
+          'header',
+          { className: 'ep-run-head' },
+          h(
+            'div',
+            { className: 'ep-run-head-main' },
+            h('div', { className: 'ep-run-title-row' }, h(StatusDot, { status: live ? 'running' : degraded ? 'degraded' : group.status }), h('h3', { className: 'ep-run-title' }, title), live ? h('span', { className: 'ep-run-elapsed' }, formatDuration(elapsed)) : null),
+            h('p', { className: 'ep-run-subtitle', title: subtitle }, subtitle),
+          ),
+          h(
+            'div',
+            { className: 'ep-run-head-meta' },
+            group.sessionId && group.sessionId !== currentSessionId
+              ? h(Pill, { tone: 'muted', icon: 'layers', title: `所属主会话：${group.sessionTitle || group.sessionId}` }, shortCwd(group.sessionTitle) || '其他会话')
+              : null,
+            h('span', { className: 'ep-run-meta' }, meta.join(' · ')),
+          ),
+        ),
+        group.single
+          ? h(
+              'div',
+              { className: 'ep-single-stage' },
+              h(Pill, { tone: 'muted', icon: 'file' }, stageLabelOf(stageIdOf(group.runs[0] || {}))),
+              h('span', null, group.experts[0]?.label || '专家'),
+              h('code', null, shortRoute(group.experts[0]?.route || '')),
+            )
+          : h(StageRail, { stages: group.stages, live, compact: !live }),
+        degradedSummary
+          ? h('p', { className: 'ep-run-degraded-note' }, h(Icon, { name: 'alert', size: 12 }), degradedSummary)
+          : null,
+        live
+          ? h(
+              'div',
+              { className: 'ep-expert-list', id: 'ep-live-runs' },
+              ...visibleExperts.map((expert) => h(ExpertRow, { key: expert.childId, expert, source: sourceForTarget.get(expert.childId), run: runByChild.get(expert.childId), cfg, live: true, onOpen })),
+            )
+          : null,
+        !live && finalText
+          ? h(
+              'div',
+              { className: 'ep-verdict' },
+              h(
+                'div',
+                { className: 'ep-verdict-head' },
+                h('span', { className: 'ep-verdict-label' }, h(Icon, { name: 'gavel', size: 13 }), '裁决与指派单'),
+                h('div', { className: 'ep-verdict-actions' },
+                  h(Button, { variant: 'ghost', size: 'sm', icon: copied === 'verdict' ? 'check' : 'copy', onClick: () => copy(finalText, 'verdict', '指派单'), children: copied === 'verdict' ? '已复制' : '复制' }),
+                  group.finalChildId ? h(Button, { variant: 'ghost', size: 'sm', icon: 'external', onClick: () => onOpen(group.finalChildId), children: '打开终裁会话' }) : null,
+                ),
+              ),
+              expanded && detailTab === 'verdict'
+                ? null
+                : h(Markdown, { text: previewText, className: 'ep-verdict-preview' }),
+              !expanded
+                ? h('button', { type: 'button', className: 'ep-verdict-more', onClick: () => setExpanded(true) }, '展开完整指派单', h(Icon, { name: 'chevron', size: 12 }))
+                : null,
+              group.emptyConclusion ? h('p', { className: 'ep-verdict-warn' }, h(Icon, { name: 'alert', size: 12 }), '本轮未产出正式正文，以上为推理摘要兜底。') : null,
+            )
+          : !live && !finalText
+            ? h('div', { className: 'ep-verdict-empty' }, h(Icon, { name: 'file', size: 15 }), h('span', null, group.status === 'error' ? '评审中断，未生成指派单。' : '本次评审还没有可展示的正文。'))
+            : null,
+        live && group.emptyConclusion
+          ? h('div', { className: 'ep-verdict-warn ep-verdict-warn-live' }, h(Icon, { name: 'alert', size: 12 }), '有专家已收尾但未产出正式正文，已保留推理摘要。')
+          : null,
+        h(
+          'div',
+          { className: 'ep-run-actions' },
+          live
+            ? h(ConfirmButton, { label: '提前收尾', confirmLabel: '停止剩余取证，并用已产出的证据汇总。确定？', onConfirm: () => onStop(group.experts.find((expert) => expert.activity === 'running')?.childId, group.sessionId), icon: 'stop', size: 'sm' })
+            : h(Button, { variant: 'ghost', size: 'sm', icon: 'message', onClick: () => setFollowupOpen((value) => !value), children: followupOpen ? '收起追问' : '追问' }),
+          !live && group.status === 'error' ? h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: () => onRetry(group.summary), children: '重新发起' }) : null,
+          h('span', { className: 'ep-run-actions-spacer' }),
+          finalText || expanded
+            ? h(Button, { variant: 'ghost', size: 'sm', icon: expanded ? 'chevron' : 'chevronRight', onClick: () => setExpanded((value) => !value), children: expanded ? '收起详情' : '查看详情与轨迹' })
+            : null,
+        ),
+        h(
+          Collapse,
+          { open: expanded },
+          h(
+            'div',
+            { className: 'ep-detail' },
+            h(
+              'div',
+              { className: 'ep-detail-head' },
+              h(SegmentedControl, {
+                items: [
+                  { id: 'verdict', label: '裁决' },
+                  { id: 'trail', label: '轨迹' },
+                  { id: 'packet', label: '任务单' },
+                ],
+                value: detailTab,
+                onChange: (value) => {
+                  setDetailTab(value);
+                  if (value !== 'verdict') loadDetail(selectedChild);
+                },
+                ariaLabel: '评审详情',
+                variant: 'small',
+              }),
+              h('div', { className: 'ep-detail-meta' }, group.finalRun ? `终裁 · ${group.finalRun.expert}` : `${experts.length} 位专家`),
+            ),
+            detailTab === 'verdict'
+              ? h(
+                  'div',
+                  { className: 'ep-detail-body' },
+                  finalText
+                    ? h(Markdown, { text: finalText })
+                    : h('p', { className: 'ep-detail-empty' }, '还没有正文。'),
+                  h(
+                    'div',
+                    { className: 'ep-detail-actions' },
+                    finalText ? h(Button, { variant: 'secondary', size: 'sm', icon: copied === 'full' ? 'check' : 'copy', onClick: () => copy(finalText, 'full', '完整指派单'), children: copied === 'full' ? '已复制' : '复制完整指派单' }) : null,
+                    group.finalChildId ? h(Button, { variant: 'ghost', size: 'sm', icon: 'external', onClick: () => onOpen(group.finalChildId), children: '打开终裁会话' }) : null,
+                  ),
+                )
+              : detailTab === 'trail'
+                ? h(
+                    'div',
+                    { className: 'ep-detail-body' },
+                    h(
+                      'div',
+                      { className: 'ep-trail-targets', role: 'tablist', 'aria-label': '选择专家轨迹' },
+                      ...experts.map((expert) =>
+                        h(
+                          'button',
+                          {
+                            key: expert.childId,
+                            type: 'button',
+                            role: 'tab',
+                            'aria-selected': selectedChild === expert.childId,
+                            className: `ep-target-chip${selectedChild === expert.childId ? ' ep-target-chip-on' : ''}`,
+                            onClick: () => setSelectedChild(expert.childId),
+                          },
+                          `${expert.label || '专家'}${expert.stageId ? ` · ${shortStageLabel(expert.stageId)}` : expert.stageLabel ? ` · ${expert.stageLabel}` : ''}`,
+                        ),
+                      ),
+                    ),
+                    detailLoading === selectedChild
+                      ? h(Skeleton, { lines: 4 })
+                      : detailError
+                        ? h('div', { className: 'ep-detail-error' }, h(Icon, { name: 'alert', size: 13 }), detailError, h(Button, { variant: 'ghost', size: 'sm', icon: 'refresh', onClick: () => loadDetail(selectedChild), children: '重试' }))
+                        : selectedDetail
+                          ? h(
+                              'div',
+                              { className: 'ep-trail' },
+                              selectedDetail.responseText ? h('div', { className: 'ep-trail-verdict' }, h('div', { className: 'ep-verdict-label' }, `${selectedExpert?.label || '专家'} 的结论`), h(Markdown, { text: selectedDetail.responseText })) : null,
+                              selectedDetail.filesWritten?.length > 0
+                                ? h('div', { className: 'ep-file-chips' }, h('span', null, '修改文件'), ...selectedDetail.filesWritten.slice(0, 8).map((file) => h('code', { key: file, title: file }, file.split('/').pop())))
+                                : null,
+                              Array.isArray(selectedDetail.timeline) && selectedDetail.timeline.length > 0
+                                ? h(
+                                    'div',
+                                    { className: 'ep-timeline' },
+                                    ...selectedDetail.timeline.slice(-40).map((item, index) =>
+                                      h(
+                                        'div',
+                                        { key: `${item.seq}-${index}`, className: 'ep-timeline-item' },
+                                        h('span', { className: 'ep-timeline-step' }, `S${item.step || '?'}`),
+                                        h('code', { className: 'ep-timeline-tool' }, item.tool),
+                                        h('span', { className: 'ep-timeline-sum' }, item.summary),
+                                      ),
+                                    ),
+                                  )
+                                : h('p', { className: 'ep-detail-empty' }, '这次子会话没有记录到工具调用。'),
+                            )
+                          : h(Skeleton, { lines: 3 }),
+                  )
+                : h(
+                    'div',
+                    { className: 'ep-detail-body' },
+                    detailLoading === selectedChild
+                      ? h(Skeleton, { lines: 4 })
+                      : selectedDetail?.promptText
+                        ? h(
+                            React.Fragment,
+                            null,
+                            h('div', { className: 'ep-verdict-label' }, '原始委派任务单'),
+                            h('div', { className: 'ep-verdict-text ep-packet-text' }, selectedDetail.promptText),
+                            h(Button, { variant: 'ghost', size: 'sm', icon: 'copy', onClick: () => copy(selectedDetail.promptText, 'packet', '原始任务单'), children: '复制任务单' }),
+                          )
+                        : group.promptText
+                          ? h('div', { className: 'ep-verdict-text ep-packet-text' }, group.promptText)
+                          : h('p', { className: 'ep-detail-empty' }, '没有记录到原始任务单。'),
+                  ),
+            h(
+              'div',
+              { className: 'ep-detail-foot' },
+              h(Button, { variant: 'ghost', size: 'sm', icon: 'message', onClick: () => setFollowupOpen((value) => !value), children: followupOpen ? '收起追问' : '追问' }),
+              group.finalChildId ? h(Button, { variant: 'ghost', size: 'sm', icon: 'external', onClick: () => onOpen(group.finalChildId), children: '打开终裁会话' }) : null,
+              finalText ? h(Button, { variant: 'ghost', size: 'sm', icon: copied === 'foot' ? 'check' : 'copy', onClick: () => copy(finalText, 'foot', '完整指派单'), children: copied === 'foot' ? '已复制' : '复制完整指派单' }) : null,
+            ),
+          ),
+        ),
+        followupOpen
+          ? h(
+              'div',
+              { className: 'ep-followup-wrap ep-rise' },
+              h(FollowupComposer, {
+                group,
+                experts,
+                target: followupTarget,
+                onTarget: setFollowupTarget,
+                text: followupText,
+                onText: setFollowupText,
+                onSend: sendFollowup,
+                busy: followupBusy,
+                error: followupError,
+                onClose: () => {
+                  setFollowupOpen(false);
+                  setFollowupError('');
+                },
+              }),
+            )
+          : null,
+      );
     }
 
     function extractChildMetrics(childSummary, parentTeam, childId) {
@@ -257,7 +2533,6 @@ window.__ModuleLoader__.load({
       const modelSel = pv.modelSelection?.lastUsed ?? {};
       const outline = Array.isArray(pv.turnOutline?.turns) ? pv.turnOutline.turns : [];
       const lastTurn = outline.length > 0 ? outline[outline.length - 1] : null;
-
       const steps = Number(stats.steps) || 0;
       const turns = Number(stats.turns) || outline.length || 0;
       const totalTokens =
@@ -266,7 +2541,6 @@ window.__ModuleLoader__.load({
         (Number(usage.cacheReadTokens) || 0) +
         (Number(usage.cacheWriteTokens) || 0);
       const outputTokens = Number(usage.outputTokens) || 0;
-
       const activeMs =
         timing.active && Number.isFinite(timing.active.through) && Number.isFinite(timing.active.since)
           ? Math.max(0, timing.active.through - timing.active.since)
@@ -274,17 +2548,11 @@ window.__ModuleLoader__.load({
       const durationMs =
         (Number(timing.settledMs) || 0) + activeMs || (Number(stats.llmMs) || 0) + (Number(stats.toolMs) || 0);
       const completed = timing.lastTurnCompleted === true || (!childSummary?.running && steps > 0);
-
-      const route =
-        modelSel.provider && modelSel.model ? `${modelSel.provider}/${modelSel.model}` : modelSel.model || '';
-
+      const route = modelSel.provider && modelSel.model ? `${modelSel.provider}/${modelSel.model}` : modelSel.model || '';
       const members = Array.isArray(parentTeam?.members) ? parentTeam.members : [];
       const tasks = Array.isArray(parentTeam?.tasks) ? parentTeam.tasks : [];
-      const member = members.find((m) => m && m.id === childId);
-      const memberTasks = tasks.filter(
-        (t) => t && (t.ownerId === childId || (member && t.ownerName === member.name)),
-      );
-
+      const member = members.find((entry) => entry && entry.id === childId);
+      const memberTasks = tasks.filter((task) => task && (task.ownerId === childId || (member && task.ownerName === member.name)));
       return {
         steps,
         turns,
@@ -300,24 +2568,537 @@ window.__ModuleLoader__.load({
       };
     }
 
-    async function callHostApi(path, method = 'GET', body = undefined) {
-      const init = {
-        method,
-        headers: { 'x-expert-panel-request': '1', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      };
-      const res = await fetch(`/expert-panel/api/${path}`, init);
-      if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        let msg = `HTTP ${res.status}`;
-        try {
-          msg = JSON.parse(text)?.error || msg;
-        } catch {
-          /* ignore */
-        }
-        throw new Error(msg);
+    function ExpertPanel({ sessionId, store, openSession }) {
+      const currentSessionId = typeof sessionId === 'string' ? sessionId : undefined;
+      let allRuns = [];
+      try {
+        allRuns = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot) ?? [];
+      } catch {
+        allRuns = [];
       }
-      return await res.json();
+
+      const hostCatalog = useHostModelCatalog();
+      const { toast, show: showToast, dismiss: dismissToast } = useToast();
+      const [hostState, setHostState] = React.useState(null);
+      const [connection, setConnection] = React.useState({ status: 'connecting', error: '' });
+      const [booted, setBooted] = React.useState(false);
+      const [cfg, setCfg] = React.useState(() => readLocalSettings());
+      const [activeTab, setActiveTab] = React.useState('monitor');
+      const [scope, setScope] = React.useState('auto');
+      const [focusSection, setFocusSection] = React.useState('');
+      const [summonText, setSummonText] = React.useState('');
+      const [summonBusy, setSummonBusy] = React.useState(false);
+      const [stopBusy, setStopBusy] = React.useState(false);
+      const [saveState, setSaveState] = React.useState({ status: 'idle', at: 0, error: '' });
+
+      const cfgRef = React.useRef(cfg);
+      const mountedRef = React.useRef(true);
+      const hydratedRef = React.useRef(false);
+      const savingRef = React.useRef(false);
+      const pendingSaveRef = React.useRef(null);
+      const saveSeqRef = React.useRef(0);
+      const inflightRef = React.useRef(Promise.resolve());
+      const saveTimerRef = React.useRef(0);
+
+      React.useEffect(() => {
+        cfgRef.current = cfg;
+      }, [cfg]);
+
+      const hydrateFromHost = React.useCallback(
+        async (raw) => {
+          const hostCfg = normalizeCfg(raw);
+          const localCfg = readLocalSettings();
+          if (!hasRoster(hostCfg) && hasRoster(localCfg)) {
+            cfgRef.current = localCfg;
+            setCfg(localCfg);
+            try {
+              const res = await callHostApi('config', 'PUT', localCfg);
+              if (res?.state) {
+                store.setHostState(res.state);
+                setHostState(res.state);
+                if (res.state.config) {
+                  const merged = normalizeCfg(res.state.config);
+                  cfgRef.current = merged;
+                  setCfg(merged);
+                  writeLocalSettings(merged);
+                }
+              }
+            } catch {
+              showToast('本地阵容尚未同步到宿主；稍后会自动重试', 'warn');
+            }
+          } else {
+            cfgRef.current = hostCfg;
+            setCfg(hostCfg);
+            writeLocalSettings(hostCfg);
+          }
+        },
+        [store, showToast],
+      );
+
+      const pollHost = React.useCallback(async () => {
+        try {
+          const data = await callHostApi('state', 'GET', undefined, 9000);
+          if (!mountedRef.current) return null;
+          setHostState(data);
+          store.setHostState(data);
+          setConnection({ status: 'online', error: '' });
+          if (!hydratedRef.current) {
+            hydratedRef.current = true;
+            await hydrateFromHost(data.config);
+          } else if (!savingRef.current && data.config) {
+            const next = normalizeCfg(data.config);
+            setCfg((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+          }
+          setBooted(true);
+          return data;
+        } catch (error) {
+          if (!mountedRef.current) return null;
+          setConnection({ status: 'offline', error: error.message || '无法连接宿主' });
+          setBooted(true);
+          return null;
+        }
+      }, [hydrateFromHost, store]);
+
+      React.useEffect(() => {
+        mountedRef.current = true;
+        let active = true;
+        let timer;
+        let failures = 0;
+        const tick = async () => {
+          if (!active) return;
+          if (document.visibilityState !== 'hidden') {
+            const data = await pollHost();
+            failures = data ? 0 : Math.min(failures + 1, 4);
+          }
+          const hasLive = store.getSnapshot().some((run) => run.activity === 'running');
+          const base = hasLive ? 2000 : 6000;
+          const delay = document.visibilityState === 'hidden' ? 15000 : Math.min(base * (failures > 0 ? Math.pow(2, failures) : 1), 20000);
+          timer = setTimeout(tick, delay);
+        };
+        tick();
+        const onVisibility = () => {
+          if (document.visibilityState === 'visible') {
+            clearTimeout(timer);
+            tick();
+          }
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+          active = false;
+          mountedRef.current = false;
+          clearTimeout(timer);
+          document.removeEventListener('visibilitychange', onVisibility);
+        };
+      }, [pollHost, store]);
+
+      const flushSave = React.useCallback(() => {
+        const payload = pendingSaveRef.current;
+        if (!payload) return;
+        pendingSaveRef.current = null;
+        const seq = ++saveSeqRef.current;
+        savingRef.current = true;
+        setSaveState({ status: 'saving', at: 0, error: '' });
+        inflightRef.current = inflightRef.current.then(async () => {
+          if (seq !== saveSeqRef.current) return;
+          try {
+            const res = await callHostApi('config', 'PUT', payload, 12000);
+            if (seq !== saveSeqRef.current) return;
+            if (res?.state) {
+              store.setHostState(res.state);
+              setHostState(res.state);
+              if (res.state.config) {
+                const merged = normalizeCfg(res.state.config);
+                cfgRef.current = merged;
+                setCfg(merged);
+                writeLocalSettings(merged);
+              }
+            }
+            setSaveState({ status: 'saved', at: Date.now(), error: '' });
+          } catch (error) {
+            if (seq !== saveSeqRef.current) return;
+            setSaveState({ status: 'error', at: Date.now(), error: error.message || '同步失败' });
+          } finally {
+            if (seq === saveSeqRef.current) savingRef.current = false;
+          }
+        });
+      }, [store]);
+
+      const handleSave = React.useCallback(
+        (nextCfg) => {
+          const next = { ...DEFAULT_CONFIG, ...nextCfg };
+          const display = normalizeCfg(next);
+          cfgRef.current = display;
+          setCfg(display);
+          writeLocalSettings(display);
+          // 显式清空必须原样送到宿主：normalizeCfg 会把空位显示成「未配置」，
+          // 但「未配置」不是清空信号，宿主会把它当成保持原值。
+          const payload = { ...next };
+          for (const key of ['finalExpert', 'reviewer', 'workerModel']) {
+            const value = payload[key];
+            if (!value || !value.provider || !value.model) {
+              payload[key] = key === 'workerModel' ? null : { label: '', provider: '', model: '' };
+            }
+          }
+          // auto 是持久标记：即使界面持有已解析的第一位，也不要把它回写成固定路由。
+          if (payload.finalAuto === true) payload.finalExpert = { label: '', provider: '', model: '' };
+          if (payload.reviewerAuto === true) payload.reviewer = { label: '', provider: '', model: '' };
+          pendingSaveRef.current = payload;
+          setSaveState({ status: 'saving', at: 0, error: '' });
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = setTimeout(flushSave, 180);
+        },
+        [flushSave],
+      );
+
+      React.useEffect(
+        () => () => {
+          clearTimeout(saveTimerRef.current);
+          if (pendingSaveRef.current) {
+            callHostApi('config', 'PUT', pendingSaveRef.current).catch(() => {});
+            pendingSaveRef.current = null;
+          }
+        },
+        [],
+      );
+
+      const handleRetrySave = () => {
+        pendingSaveRef.current = cfgRef.current;
+        flushSave();
+      };
+
+      const handleSummon = async () => {
+        const command = summonText.trim();
+        if (!command || summonBusy) return;
+        if (!currentSessionId) {
+          showToast('当前面板未绑定会话；请在对话里输入 @专家。', 'warn');
+          return;
+        }
+        if (liveGroups.length > 0) {
+          showToast('已有评审在运行；先收尾或等它结束。', 'warn');
+          return;
+        }
+        setSummonBusy(true);
+        try {
+          const res = await callHostApi('summon', 'POST', { sessionId: currentSessionId, command }, 20000);
+          if (res.ok) {
+            setSummonText('');
+            showToast(String(res.text || '已发起评审').split('\n')[0], 'ok');
+            await pollHost();
+          } else {
+            showToast(String(res.text || '未能发起评审'), 'warn');
+          }
+        } catch (error) {
+          showToast(error.message || '未能发起评审', 'error');
+        } finally {
+          setSummonBusy(false);
+        }
+      };
+
+      const handleFollowup = async (group, target, question) => {
+        const targetSession = group.sessionId || currentSessionId;
+        if (!targetSession || !target || !question) {
+          showToast('当前会话不在线，无法从面板追问。', 'warn');
+          return false;
+        }
+        try {
+          const res = await callHostApi('summon', 'POST', { sessionId: targetSession, command: `ask ${target} ${question}` }, 20000);
+          if (res.ok) {
+            showToast(String(res.text || '已发送追问').split('\n')[0], 'ok');
+            await pollHost();
+            return true;
+          }
+          showToast(String(res.text || '追问未发送'), 'warn');
+          return false;
+        } catch (error) {
+          showToast(error.message || '追问未发送', 'error');
+          return false;
+        }
+      };
+
+      const handleStop = async (childId, targetSession) => {
+        if (!childId && !targetSession) return;
+        setStopBusy(true);
+        try {
+          await callHostApi('stop', 'POST', { childId, sessionId: targetSession || currentSessionId });
+          showToast('已发送收尾信号；专家会汇总现有证据并释放主会话。', 'ok');
+          await pollHost();
+        } catch (error) {
+          showToast(error.message || '收尾请求失败', 'error');
+        } finally {
+          setStopBusy(false);
+        }
+      };
+
+      const handleStopAll = async () => {
+        const sessionIds = [...new Set(liveGroups.map((group) => group.sessionId).filter(Boolean))];
+        if (sessionIds.length === 0) return;
+        setStopBusy(true);
+        try {
+          await Promise.all(sessionIds.map((target) => callHostApi('stop', 'POST', { sessionId: target })));
+          showToast('已发送全部收尾信号。', 'ok');
+          await pollHost();
+        } catch (error) {
+          showToast(error.message || '全部收尾失败', 'error');
+        } finally {
+          setStopBusy(false);
+        }
+      };
+
+      const handleCopyTrigger = async () => {
+        const ok = await copyText('@专家 ');
+        showToast(ok ? '已复制「@专家 」，粘贴到对话输入框即可。' : '复制失败，请手动输入 @专家。', ok ? 'ok' : 'warn');
+      };
+
+      const handleOpen = (childId) => {
+        if (childId) openSession(childId);
+      };
+
+      const handleTab = (next) => {
+        if (next === activeTab) return;
+        if (activeTab === 'settings') flushSave();
+        setActiveTab(next);
+      };
+
+      const handleConfigure = () => {
+        setActiveTab('settings');
+        setFocusSection('draft');
+        setTimeout(() => setFocusSection(''), 600);
+      };
+
+      const handleRetryConnection = () => {
+        setConnection({ status: 'connecting', error: '' });
+        pollHost();
+      };
+
+      const handleRetryRun = (summary) => {
+        setActiveTab('monitor');
+        if (summary) setSummonText(summary);
+        setTimeout(() => {
+          const target = document.querySelector('.ep-composer .ep-textarea');
+          try {
+            target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            target?.focus();
+          } catch {
+            /* ignore */
+          }
+        }, 80);
+      };
+
+      const groups = React.useMemo(() => groupRuns(allRuns, hostState?.runGroups), [allRuns, hostState?.runGroups]);
+      const liveGroups = groups.filter((group) => group.isLive);
+      const historyGroups = groups.filter((group) => !group.isLive);
+      const sessionGroups = groups.filter((group) => currentSessionId && group.sessionId === currentSessionId);
+      const sessionHistory = sessionGroups.filter((group) => !group.isLive);
+      const allHistory = historyGroups;
+      const effectiveScope = scope === 'auto' ? (sessionGroups.length > 0 ? 'session' : 'all') : scope;
+      const effectiveGroups = effectiveScope === 'session' ? sessionGroups : groups;
+      const displayedHistory = effectiveScope === 'session' ? sessionHistory : allHistory;
+      const rosterReady = hasRoster(cfg);
+      const liveCount = liveGroups.length;
+      const first = (cfg.panelists || [])[0];
+      const reviewer = cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : first;
+      const finalExpert = cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : first;
+      const hostUnknown = connection.status === 'offline' && !hostState;
+      const subtitle = hostUnknown
+        ? '未连接到 DSH 宿主；恢复后会自动刷新阵容与评审进度。'
+        : !rosterReady
+        ? '先配置阵容；系统不会预置任何模型。'
+        : liveCount > 0
+          ? `${liveCount} 个评审批次正在运行 · 步数与有效工时收口保护已开启`
+          : cfg.enableArbiter !== false
+          ? '流程 ① 取证 → ② 互审 → ③ 终裁（终裁可在设置关闭）'
+          : '流程 ① 取证 → ② 互审（终裁已关闭）';
+      const scopeItems = currentSessionId
+        ? [
+            { id: 'session', label: '本会话', count: sessionHistory.length },
+            { id: 'all', label: '全部', count: allHistory.length },
+          ]
+        : [{ id: 'all', label: '全部', count: allHistory.length }];
+
+      const header = h(
+        'header',
+        { className: 'ep-head' },
+        h(
+          'div',
+          { className: 'ep-brand' },
+          h('span', { className: 'ep-mark', 'aria-hidden': true }, h(Icon, { name: 'logo', size: 26 })),
+          h('div', { className: 'ep-brand-copy' }, h('h1', null, 'DSH 专家团'), h('p', null, subtitle)),
+        ),
+        h(
+          'div',
+          { className: 'ep-head-right' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: `ep-roster-summary${rosterReady ? '' : ' ep-roster-summary-empty'}`,
+              onClick: handleConfigure,
+              title: '打开设置调整阵容',
+              'aria-label': rosterReady
+                ? `阵容：${(cfg.panelists || []).length} 位取证，互审 ${reviewer?.label || '未配置'}，${cfg.enableArbiter !== false ? `终裁 ${finalExpert?.label || '未配置'}` : '终裁已关闭'}。打开设置调整。`
+                : '未配置阵容，打开设置',
+            },
+            h(Icon, { name: rosterReady ? 'users' : 'alert', size: 14 }),
+            hostUnknown
+              ? h('span', null, '连接中断')
+              : rosterReady
+                ? h('span', null, `${(cfg.panelists || []).length} 位取证`, h('span', { className: 'ep-roster-summary-extra' }, ` · ${reviewer?.label || '互审'} · ${cfg.enableArbiter !== false ? finalExpert?.label || '终裁' : '终裁关闭'}`))
+                : h('span', null, '未配置阵容'),
+            h(Icon, { name: 'chevronRight', size: 12, className: 'ep-roster-summary-chevron' }),
+          ),
+          h(SegmentedControl, {
+            items: [
+              { id: 'monitor', label: '运行', badge: liveCount > 0 ? String(liveCount) : undefined },
+              { id: 'settings', label: '设置', dot: !rosterReady },
+            ],
+            value: activeTab,
+            onChange: handleTab,
+            ariaLabel: 'DSH 专家团视图',
+          }),
+        ),
+      );
+
+      const body =
+        activeTab === 'settings'
+          ? h(SettingsView, {
+              cfg,
+              hostCatalog,
+              onSave: handleSave,
+              saveState,
+              onRetrySave: handleRetrySave,
+              focusSection,
+            })
+          : !booted
+            ? h('div', { className: 'ep-boot' }, h(Skeleton, { lines: 3 }), h(Skeleton, { lines: 2 }))
+            : hostUnknown
+              ? h('div', { className: 'ep-state-center' }, h(DisconnectedState, { error: connection.error, onRetry: handleRetryConnection }))
+              : !rosterReady
+                ? h('div', { className: 'ep-state-center' }, h(EmptyRoster, { hostCatalog, onConfigure: handleConfigure, onReload: hostCatalog.reload, arbiterEnabled: cfg.enableArbiter !== false }))
+              : h(
+                  React.Fragment,
+                  null,
+                  liveGroups.length > 1
+                    ? h(LiveStrip, { groups: liveGroups, onStopAll: handleStopAll, busy: stopBusy })
+                    : liveGroups.length === 0
+                      ? h(RunComposer, {
+                        cfg,
+                        text: summonText,
+                        onText: setSummonText,
+                        onSubmit: handleSummon,
+                        busy: summonBusy,
+                        disabledReason: currentSessionId ? '' : '当前面板未绑定会话；请在对话里输入 @专家。',
+                        onCopyTrigger: handleCopyTrigger,
+                        onOpenSettings: handleConfigure,
+                      })
+                      : h('div', { className: 'ep-live-note', role: 'status' }, h('span', { className: 'ep-live-dot' }), '当前批次进行中；完成后可继续发起。'),
+                  liveGroups.length > 0
+                    ? h(
+                        'div',
+                        { className: 'ep-live-runs' },
+                        ...liveGroups.map((group) =>
+                          h(RunCard, {
+                            key: group.runId,
+                            group,
+                            cfg,
+                            live: true,
+                            currentSessionId,
+                            onOpen: handleOpen,
+                            onStop: handleStop,
+                            onStopAll: handleStopAll,
+                            onFollowup: handleFollowup,
+                            onCopy: copyText,
+                            onRetry: handleRetryRun,
+                            toast,
+                          }),
+                        ),
+                      )
+                    : null,
+                  historyGroups.length > 0
+                    ? h(
+                        React.Fragment,
+                        null,
+                        h(RunStats, { groups: effectiveGroups, scope: effectiveScope }),
+                        h(
+                          'div',
+                          { className: 'ep-history-head' },
+                          h(FilterTabs, { items: scopeItems, value: effectiveScope, onChange: setScope, ariaLabel: '评审记录范围' }),
+                          h(
+                            'span',
+                            { className: 'ep-history-hint' },
+                            effectiveScope === 'session' && sessionHistory.length === 0 && allHistory.length > 0
+                              ? `其他会话有 ${allHistory.length} 条记录`
+                              : liveGroups.length > 0
+                                ? '运行中的批次不计入历史'
+                                : '',
+                          ),
+                        ),
+                        displayedHistory.length > 0
+                          ? h(
+                              'div',
+                              { className: 'ep-history' },
+                              ...displayedHistory.map((group) =>
+                                h(RunCard, {
+                                  key: group.runId,
+                                  group,
+                                  cfg,
+                                  live: false,
+                                  currentSessionId,
+                                  onOpen: handleOpen,
+                                  onStop: handleStop,
+                                  onStopAll: handleStopAll,
+                                  onFollowup: handleFollowup,
+                                  onCopy: copyText,
+                                  onRetry: handleRetryRun,
+                                  toast,
+                                }),
+                              ),
+                            )
+                          : h(EmptyHistory, {
+                              scope: effectiveScope,
+                              hasSession: Boolean(currentSessionId),
+                              onFocusComposer: () => {
+                                const target = document.querySelector('.ep-composer .ep-textarea');
+                                try {
+                                  target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                  target?.focus();
+                                } catch {
+                                  /* ignore */
+                                }
+                              },
+                              onCopyTrigger: handleCopyTrigger,
+                            }),
+                      )
+                    : liveGroups.length === 0
+                      ? h(EmptyHistory, {
+                          scope: effectiveScope,
+                          hasSession: Boolean(currentSessionId),
+                          onFocusComposer: () => {
+                            const target = document.querySelector('.ep-composer .ep-textarea');
+                            try {
+                              target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              target?.focus();
+                            } catch {
+                              /* ignore */
+                            }
+                          },
+                          onCopyTrigger: handleCopyTrigger,
+                        })
+                      : null,
+                );
+
+      return h(
+        'div',
+        { className: 'ep-scroll-shell' },
+        h('style', null, EP_CSS),
+        h(
+          'div',
+          { className: 'ep-panel' },
+          header,
+          hostUnknown ? null : h(ConnectionBanner, { status: connection.status, error: connection.error, onRetry: handleRetryConnection }),
+          body,
+          h(Toast, { toast, onDismiss: dismissToast }),
+        ),
+      );
     }
 
     function apply(ctx) {
@@ -341,28 +3122,36 @@ window.__ModuleLoader__.load({
       const rebuildMerged = () => {
         const map = new Map();
         if (Array.isArray(hostState?.runs)) {
-          for (const r of hostState.runs) {
-            if (r && r.childId) map.set(r.childId, { ...r });
+          for (const run of hostState.runs) {
+            if (run && run.childId) map.set(run.childId, { ...run });
           }
         }
-        for (const r of clientRows) {
-          if (!r || !r.childId) continue;
-          const prev = map.get(r.childId);
+        for (const run of clientRows) {
+          if (!run || !run.childId) continue;
+          const prev = map.get(run.childId);
           if (!prev) {
-            map.set(r.childId, r);
+            map.set(run.childId, run);
           } else {
-            map.set(r.childId, {
+            map.set(run.childId, {
               ...prev,
-              ...r,
-              activity: r.activity === 'running' || prev.activity === 'running' ? 'running' : r.activity || prev.activity,
-              steps: Math.max(prev.steps || 0, r.steps || 0),
-              totalTokens: Math.max(prev.totalTokens || 0, r.totalTokens || 0),
-              outputTokens: Math.max(prev.outputTokens || 0, r.outputTokens || 0),
-              durationMs: Math.max(prev.durationMs || 0, r.durationMs || 0),
-              promptPreview: r.promptPreview || prev.promptPreview || '',
-              responsePreview: r.responsePreview || prev.responsePreview || '',
-              teamMemberName: r.teamMemberName || prev.teamMemberName || '',
-              teamTasks: (r.teamTasks && r.teamTasks.length > 0 ? r.teamTasks : prev.teamTasks) || [],
+              ...run,
+              activity: run.activity === 'running' || prev.activity === 'running' ? 'running' : run.activity || prev.activity,
+              steps: Math.max(prev.steps || 0, run.steps || 0),
+              totalTokens: Math.max(prev.totalTokens || 0, run.totalTokens || 0),
+              outputTokens: Math.max(prev.outputTokens || 0, run.outputTokens || 0),
+              durationMs: Math.max(prev.durationMs || 0, run.durationMs || 0),
+              promptPreview: run.promptPreview || prev.promptPreview || '',
+              responsePreview: run.responsePreview || prev.responsePreview || '',
+              teamMemberName: run.teamMemberName || prev.teamMemberName || '',
+              teamTasks: (run.teamTasks && run.teamTasks.length > 0 ? run.teamTasks : prev.teamTasks) || [],
+              runId: prev.runId || run.runId || '',
+              stage: prev.stage || run.stage || 'draft',
+              summary: prev.summary || run.summary || '',
+              budget: prev.budget || run.budget,
+              failover: prev.failover || run.failover || null,
+              startedAt: prev.startedAt || run.startedAt || 0,
+              emptyConclusion: prev.emptyConclusion || run.emptyConclusion,
+              timeLocked: prev.timeLocked || run.timeLocked,
             });
           }
         }
@@ -426,8 +3215,16 @@ window.__ModuleLoader__.load({
                   stopTeam = undefined;
                 }
                 stops.set(summary.id, () => {
-                  try { stopCat?.(); } catch {}
-                  try { stopTeam?.(); } catch {}
+                  try {
+                    stopCat?.();
+                  } catch {
+                    /* ignore */
+                  }
+                  try {
+                    stopTeam?.();
+                  } catch {
+                    /* ignore */
+                  }
                 });
               } catch {
                 stops.set(summary.id, () => {});
@@ -443,16 +3240,25 @@ window.__ModuleLoader__.load({
               const childSummary = byId[rowId];
               const isRunning = row.activity === 'running' || childSummary?.running === true;
               const metrics = extractChildMetrics(childSummary, parentTeam, rowId);
+              const parsed = parseRunLabel(label);
+              const stage = parsed.tier === '互审' ? 'review' : parsed.tier === '终裁' ? 'arbiter' : parsed.tier === '追问' ? 'followup' : 'draft';
               nextMap.set(rowId, {
                 sessionId: summary.id,
                 sessionTitle: summary.displayTitle || summary.title || summary.id.slice(0, 8),
                 cwd: summary.cwd || childSummary?.cwd || '',
                 childId: rowId,
+                runId: '',
+                summary: '',
                 activity: isRunning ? 'running' : row.activity ?? 'completed',
                 mode: row.mode ?? 'continuable',
                 createdAt: row.createdAt ?? row.childCreatedAt ?? childSummary?.createdAt ?? 0,
-                ...parseRunLabel(label),
+                startedAt: row.createdAt ?? row.childCreatedAt ?? childSummary?.createdAt ?? 0,
+                stage,
+                ...parsed,
                 ...metrics,
+                failover: null,
+                emptyConclusion: false,
+                timeLocked: false,
               });
             }
 
@@ -461,18 +3267,27 @@ window.__ModuleLoader__.load({
             if (typeof subLabel === 'string' && subLabel.startsWith(LABEL_PREFIX) && !nextMap.has(summary.id)) {
               const parentId = summary.parentId || '';
               const parentSummary = parentId ? byId[parentId] : undefined;
-              const pTeam = parentSummary ? teamOf(sessions?.binding?.(parentId), parentSummary) : null;
-              const metrics = extractChildMetrics(summary, pTeam, summary.id);
+              const parentTeam = parentSummary ? teamOf(sessions?.binding?.(parentId), parentSummary) : null;
+              const metrics = extractChildMetrics(summary, parentTeam, summary.id);
+              const parsed = parseRunLabel(subLabel);
+              const stage = parsed.tier === '互审' ? 'review' : parsed.tier === '终裁' ? 'arbiter' : parsed.tier === '追问' ? 'followup' : 'draft';
               nextMap.set(summary.id, {
                 sessionId: parentId || summary.id,
                 sessionTitle: parentSummary?.displayTitle || parentSummary?.title || (parentId ? parentId.slice(0, 8) : '历史会话'),
                 cwd: summary.cwd || parentSummary?.cwd || '',
                 childId: summary.id,
+                runId: '',
+                summary: '',
                 activity: summary.running ? 'running' : 'completed',
                 mode: pv.subagent?.mode ?? 'continuable',
                 createdAt: summary.createdAt ?? summary.updatedAt ?? 0,
-                ...parseRunLabel(subLabel),
+                startedAt: summary.createdAt ?? summary.updatedAt ?? 0,
+                stage,
+                ...parsed,
                 ...metrics,
+                failover: null,
+                emptyConclusion: false,
+                timeLocked: false,
               });
             }
           }
@@ -493,9 +3308,17 @@ window.__ModuleLoader__.load({
           stopList = undefined;
         }
         return () => {
-          try { stopList?.(); } catch {}
+          try {
+            stopList?.();
+          } catch {
+            /* ignore */
+          }
           for (const stop of stops.values()) {
-            try { stop(); } catch {}
+            try {
+              stop();
+            } catch {
+              /* ignore */
+            }
           }
           stops.clear();
         };
@@ -508,6 +3331,10 @@ window.__ModuleLoader__.load({
         },
         getSnapshot() {
           return mergedRows;
+        },
+        setHostState(state) {
+          hostState = state;
+          rebuildMerged();
         },
       };
 
@@ -533,1165 +3360,18 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** 左侧栏图标 */
       function ExpertPanelIcon(props) {
-        const sz = typeof props?.size === 'number' ? props.size : 18;
+        const size = typeof props?.size === 'number' ? props.size : 18;
         return h(
           'span',
           {
             style: { position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
-            title: '专家团',
+            title: 'DSH 专家团',
           },
-          h(
-            'svg',
-            {
-              width: sz,
-              height: sz,
-              viewBox: '0 0 24 24',
-              fill: 'none',
-              stroke: 'currentColor',
-              strokeWidth: 1.85,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-              'aria-hidden': true,
-            },
-            h('path', { d: 'M12 3l7.5 4v6c0 4.2-3 7.2-7.5 8.5C7.5 20.2 4.5 17.2 4.5 13V7L12 3z' }),
-            h('path', { d: 'M9 12l2 2 4-4' }),
-          ),
+          h(Icon, { name: 'logo', size }),
         );
       }
 
-      function Chip({ children, tone, onClick, active, title }) {
-        return h(
-          'button',
-          {
-            type: 'button',
-            className: `ep-chip${tone ? ` ep-chip-${tone}` : ''}${active ? ' ep-chip-active' : ''}${onClick ? ' ep-chip-btn' : ''}`,
-            onClick,
-            title,
-          },
-          children,
-        );
-      }
-
-      function Stat({ label, value, sub, tone }) {
-        return h(
-          'div',
-          { className: 'ep-stat' },
-          h('div', { className: `ep-stat-value${tone ? ` ep-tone-${tone}` : ''}` }, String(value)),
-          h('div', { className: 'ep-stat-label' }, label),
-          sub ? h('div', { className: 'ep-stat-sub' }, sub) : null,
-        );
-      }
-
-      function RunRow({ run, isCurrentSession, onOpen, onStop, onQuickFollowup }) {
-        const [expanded, setExpanded] = React.useState(false);
-        const [detail, setDetail] = React.useState(null);
-        const [loadingDetail, setLoadingDetail] = React.useState(false);
-        const [askOpen, setAskOpen] = React.useState(false);
-        const [askText, setAskText] = React.useState('');
-
-        const tier = TIERS[run.tier];
-        const live = run.activity === 'running';
-        const durText = formatDuration(run.durationMs);
-        const tokText = formatTokens(run.totalTokens);
-        const outTokText = formatTokens(run.outputTokens);
-        const cwdShort = shortCwd(run.cwd);
-
-        const loadTimeline = async () => {
-          if (detail || loadingDetail) {
-            setExpanded((v) => !v);
-            return;
-          }
-          setExpanded(true);
-          setLoadingDetail(true);
-          try {
-            const d = await callHostApi(`detail?childId=${encodeURIComponent(run.childId)}`);
-            setDetail(d);
-          } catch {
-            setDetail(null);
-          } finally {
-            setLoadingDetail(false);
-          }
-        };
-
-        const responseBody = detail?.responseText || run.responsePreview || '';
-        const promptBody = detail?.promptText || run.promptPreview || '';
-
-        return h(
-          'li',
-          { className: `ep-row${live ? ' ep-row-live' : ''}` },
-          h('span', { className: `ep-dot${live ? ' ep-dot-live' : run.completed ? ' ep-dot-done' : ''}`, 'aria-hidden': true }),
-          h(
-            'div',
-            { className: 'ep-row-main' },
-            h(
-              'div',
-              { className: 'ep-row-head' },
-              h('span', { className: `ep-badge ep-tone-${tier?.tone ?? 'consult'}` }, run.tier || '会诊'),
-              h('span', { className: 'ep-expert' }, run.expert),
-              run.route ? h('code', { className: 'ep-route-tag' }, run.route) : null,
-              live
-                ? h(
-                    'span',
-                    { className: 'ep-live-tag' },
-                    `运行中 · 第 ${run.steps || 1}/${run.maxSteps || 18} 步${run.currentTool ? ` (${run.currentTool})` : ''}`,
-                  )
-                : run.completed
-                  ? h('span', { className: 'ep-done-tag' }, '已完成')
-                  : null,
-              run.teamMemberName
-                ? h('span', { className: 'ep-team-tag', title: '已注册为编队队友，可通过 send_message 追问' }, `队友: ${run.teamMemberName}`)
-                : null,
-              isCurrentSession
-                ? h('span', { className: 'ep-current-tag' }, '当前会话')
-                : run.sessionTitle
-                  ? h(
-                      'span',
-                      { className: 'ep-session-tag', title: `所属主会话: ${run.sessionTitle} (${run.cwd || ''})` },
-                      `📁 ${cwdShort ? `${cwdShort} · ` : ''}${run.sessionTitle.slice(0, 18)}`,
-                    )
-                  : null,
-            ),
-
-            h(
-              'div',
-              { className: 'ep-row-metrics' },
-              h('span', { className: 'ep-metric-pill' }, `⚡ ${run.steps || 0} 步 (${run.turns || 1} 轮)`),
-              durText ? h('span', { className: 'ep-metric-pill' }, `⏱ ${durText}`) : null,
-              tokText
-                ? h(
-                    'span',
-                    { className: 'ep-metric-pill', title: `总计 ${tokText} tokens，输出 ${outTokText || 0} tokens` },
-                    `🧮 ${tokText} tok${outTokText ? ` (输出 ${outTokText})` : ''}`,
-                  )
-                : null,
-              run.teamTasks && run.teamTasks.length > 0
-                ? run.teamTasks.map((t) =>
-                    h(
-                      'span',
-                      { key: t.id, className: 'ep-task-pill', title: t.subject },
-                      `📋 ${t.id} [${t.status === 'completed' ? '已完成' : t.status === 'in_progress' ? '进行中' : '待处理'}]`,
-                    ),
-                  )
-                : null,
-              h('span', { className: 'ep-meta-time' }, formatTime(run.createdAt) || '—'),
-              h('span', { className: 'ep-child-id' }, `#${run.childId.slice(0, 8)}`),
-            ),
-
-            responseBody || expanded
-              ? h(
-                  'div',
-                  { className: 'ep-verdict-box' },
-                  h(
-                    'div',
-                    { className: 'ep-verdict-head' },
-                    h('span', { className: 'ep-verdict-label' }, '专家裁决与工作取证摘要'),
-                    h(
-                      'button',
-                      { type: 'button', className: 'ep-toggle-btn', onClick: loadTimeline },
-                      expanded ? '收起详情与轨迹 ▲' : '展开全文与工具调用轨迹 ▼',
-                    ),
-                  ),
-                  responseBody
-                    ? h('div', { className: `ep-verdict-text${expanded ? ' ep-verdict-expanded' : ''}` }, responseBody)
-                    : null,
-                  expanded && loadingDetail ? h('div', { className: 'ep-row-hint' }, '正在加载子会话完整工具调用轨迹…') : null,
-                  expanded && detail && Array.isArray(detail.timeline) && detail.timeline.length > 0
-                    ? h(
-                        'div',
-                        { className: 'ep-timeline-box' },
-                        h(
-                          'div',
-                          { className: 'ep-verdict-label' },
-                          `真实工具调用轨迹（共 ${detail.timeline.length} 次调用` +
-                            (detail.filesWritten?.length ? ` · 修改文件 ${detail.filesWritten.length} 个` : '') +
-                            `）`,
-                        ),
-                        detail.filesWritten && detail.filesWritten.length > 0
-                          ? h(
-                              'div',
-                              { className: 'ep-files-written' },
-                              '✏️ 实际修改文件: ',
-                              detail.filesWritten.map((f) => f.split('/').slice(-2).join('/')).join('、'),
-                            )
-                          : null,
-                        h(
-                          'div',
-                          { className: 'ep-timeline-list' },
-                          ...detail.timeline.slice(-25).map((item, idx) =>
-                            h(
-                              'div',
-                              { key: `${item.seq}-${idx}`, className: 'ep-timeline-item' },
-                              h('span', { className: 'ep-tl-step' }, `S${item.step || '?'}`),
-                              h('code', { className: 'ep-tl-tool' }, item.tool),
-                              h('span', { className: 'ep-tl-sum' }, item.summary),
-                            ),
-                          ),
-                        ),
-                      )
-                    : null,
-                  expanded && promptBody
-                    ? h(
-                        'div',
-                        { className: 'ep-prompt-preview' },
-                        h('div', { className: 'ep-verdict-label' }, '原始委派任务单'),
-                        h('div', { className: 'ep-verdict-text ep-verdict-expanded' }, promptBody),
-                      )
-                    : null,
-                )
-              : h(
-                  'div',
-                  { className: 'ep-verdict-head', style: { marginTop: '2px' } },
-                  h('span', { className: 'ep-row-hint' }, tier ? tier.hint : ''),
-                  h('button', { type: 'button', className: 'ep-toggle-btn', onClick: loadTimeline }, '查看子会话执行轨迹 ▼'),
-                ),
-
-            askOpen
-              ? h(
-                  'div',
-                  { className: 'ep-ask-inline' },
-                  h('input', {
-                    type: 'text',
-                    className: 'ep-input',
-                    placeholder: `向 ${run.expert} (${run.teamMemberName || run.childId.slice(0, 8)}) 发起第 2+ 轮追问…`,
-                    value: askText,
-                    onChange: (e) => setAskText(e.target.value),
-                    onKeyDown: (e) => {
-                      if (e.key === 'Enter' && askText.trim()) {
-                        onQuickFollowup(run, askText.trim());
-                        setAskText('');
-                        setAskOpen(false);
-                      }
-                    },
-                  }),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'ep-action-btn ep-action-primary',
-                      onClick: () => {
-                        if (!askText.trim()) return;
-                        onQuickFollowup(run, askText.trim());
-                        setAskText('');
-                        setAskOpen(false);
-                      },
-                    },
-                    '发送追问',
-                  ),
-                )
-              : null,
-          ),
-
-          h(
-            'div',
-            { className: 'ep-row-actions' },
-            live
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'ep-stop-btn',
-                    onClick: () => onStop(run.childId, run.sessionId),
-                    title: '立即中断该专家的当前轮次并提取已完成结论，解除主会话等待',
-                  },
-                  '⏹ 立即收尾移交',
-                )
-              : null,
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'ep-open-btn',
-                onClick: () => onOpen(run.childId),
-                title: '跳转进入该专家的独立子会话，查看完整对话与工具轨迹',
-              },
-              '打开专家会话 ›',
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'ep-ask-btn',
-                onClick: () => setAskOpen((v) => !v),
-                title: '唤醒该专家继续第 2+ 轮深度追问',
-              },
-              askOpen ? '取消追问' : '💬 继续追问',
-            ),
-          ),
-        );
-      }
-
-      // ---- Full Visual Settings Center Component ----
-      function SettingsView({ cfg, onSave, saving, banner }) {
-        // 候选模型 = 宿主模型目录（与新会话窗口的模型选择同源），不再由插件自建、也不再手填。
-        const hostCatalog = useHostModelCatalog();
-        const modelOptions = React.useMemo(() => flattenHostModels(hostCatalog.groups), [hostCatalog.groups]);
-        const modelGroups = React.useMemo(() => hostModelGroups(hostCatalog.groups), [hostCatalog.groups]);
-
-        /** 用户在下拉里选中一条宿主模型 → 落盘结构 { label, provider, model }（磁盘格式不变）。 */
-        const selectionOf = (routeStr) => {
-          const found = modelOptions.find((m) => `${m.provider}/${m.model}` === routeStr);
-          if (found === undefined) return undefined;
-          return { label: found.label, provider: found.provider, model: found.model };
-        };
-
-        /** 已配置但宿主目录里没有的模型：保留一个可见选项，别让它显示成空白（配置本身不动）。 */
-        const staleOption = (expert) => {
-          if (!expert || !expert.model) return null;
-          const listed = modelOptions.some((m) => m.provider === expert.provider && m.model === expert.model);
-          if (listed) return null;
-          const label = expert.label ? String(expert.label) : String(expert.model);
-          return h('option', { key: 'stale-current', value: `${expert.provider}/${expert.model}` }, `${label}（当前配置，宿主目录里没有）`);
-        };
-
-        /** 该模型在宿主目录里声明的推理档位（没声明就只显示「默认档位」）。 */
-        const effortChoicesOf = (expert) => {
-          const found = modelOptions.find((m) => m.provider === expert?.provider && m.model === expert?.model);
-          return found && found.reasoning && Array.isArray(found.reasoning.efforts) ? found.reasoning.efforts : [];
-        };
-
-        const isPanelistChecked = (m) =>
-          (cfg.panelists ?? []).some((p) => p.provider === m.provider && p.model === m.model);
-
-        const togglePanelist = (m) => {
-          const cur = Array.isArray(cfg.panelists) ? [...cfg.panelists] : [];
-          const idx = cur.findIndex((p) => p.provider === m.provider && p.model === m.model);
-          if (idx >= 0) {
-            if (cur.length <= 1) return; // keep at least 1 panelist
-            cur.splice(idx, 1);
-          } else {
-            cur.push({ label: m.label, provider: m.provider, model: m.model });
-          }
-          onSave({ ...cfg, panelists: cur });
-        };
-
-        const finalRef = cfg.finalExpert ?? DEFAULT_CONFIG.finalExpert;
-        const workerRef = cfg.workerModel ?? DEFAULT_CONFIG.workerModel;
-        const reviewerRef = cfg.reviewer ?? DEFAULT_CONFIG.reviewer;
-
-        return h(
-          'div',
-          { className: 'ep-settings-wrap' },
-
-          // Card 1: 多轮评审流程（唯一流程，无模式选择）
-          h(
-            'section',
-            { className: 'ep-card' },
-            h(
-              'div',
-              { className: 'ep-card-head' },
-              h(
-                'div',
-                null,
-                h('h3', { className: 'ep-card-title' }, '1. 评审阵容与流程'),
-                h(
-                  'p',
-                  { className: 'ep-card-desc' },
-                  '固定流程：① 独立取证 → ② 交叉互审 → ③ 终裁定稿。没有单专家 / 原地接管等旁路模式；并行取证数等于你启用的专家数。',
-                ),
-              ),
-            ),
-            h(
-              'div',
-              { className: 'ep-pipe-flow' },
-              ...PIPELINE_STAGES.map((st, i) =>
-                h(
-                  'div',
-                  { key: st.id, className: `ep-pipe-node${st.id === 'arbiter' && cfg.enableArbiter === false ? ' ep-pipe-node-off' : ''}` },
-                  h('div', { className: 'ep-pipe-index' }, `${st.index}`),
-                  h('div', { className: 'ep-pipe-body' },
-                    h('div', { className: 'ep-pipe-title' }, st.title),
-                    h('div', { className: 'ep-pipe-badge' }, st.badge),
-                    h('div', { className: 'ep-pipe-desc' }, st.desc),
-                    st.id === 'arbiter' && cfg.enableArbiter === false
-                      ? h('div', { className: 'ep-pipe-off-tag' }, '已关闭')
-                      : null,
-                  ),
-                  i < PIPELINE_STAGES.length - 1 ? h('div', { className: 'ep-pipe-arrow' }, '→') : null,
-                ),
-              ),
-            ),
-            h(
-              'div',
-              { className: 'ep-form-grid' },
-              h(
-                'div',
-                { className: 'ep-form-item' },
-                h('label', { className: 'ep-form-label' }, '③ 终裁定稿'),
-                h(
-                  'label',
-                  { className: 'ep-switch-row' },
-                  h('input', {
-                    type: 'checkbox',
-                    checked: cfg.enableArbiter !== false,
-                    onChange: (e) => onSave({ ...cfg, enableArbiter: e.target.checked }),
-                  }),
-                  h('span', null, cfg.enableArbiter !== false ? '已启用（推荐：互审后再由终裁把关）' : '已关闭（只跑 ① 取证 → ② 互审）'),
-                ),
-              ),
-              h(
-                'div',
-                { className: 'ep-form-item' },
-              ),
-            ),
-
-            h(
-              'div',
-              { className: 'ep-form-grid' },
-
-              // Solo / Direct Takeover Expert
-              h(
-                'div',
-                { className: 'ep-form-item' },
-                h('label', { className: 'ep-form-label' }, '👑 ③ 终裁专家（最后把关并下发指派单）'),
-                h(
-                  'div',
-                  { className: 'ep-form-control-row' },
-                  h(
-                    'select',
-                    {
-                      className: 'ep-select',
-                      value: finalRef.model ? `${finalRef.provider}/${finalRef.model}` : '',
-                      onChange: (e) => {
-                        const picked = selectionOf(e.target.value);
-                        if (picked !== undefined) onSave({ ...cfg, finalExpert: picked });
-                      },
-                    },
-                    h('option', { value: '' }, '— 选一位终裁专家 —'),
-                    staleOption(finalRef),
-                    ...modelGroups.map((group) =>
-                      h(
-                        'optgroup',
-                        { key: group.id, label: group.label },
-                        ...group.models.map((m) =>
-                          h('option', { key: `${m.provider}/${m.model}`, value: `${m.provider}/${m.model}` }, m.label),
-                        ),
-                      ),
-                    ),
-                  ),
-                  h(
-                    'select',
-                    {
-                      className: 'ep-select ep-select-sm',
-                      value: finalRef.reasoningEffort || '',
-                      onChange: (e) => {
-                        const effort = e.target.value || undefined;
-                        const updated = { ...finalRef };
-                        if (effort) updated.reasoningEffort = effort;
-                        else delete updated.reasoningEffort;
-                        onSave({ ...cfg, finalExpert: updated });
-                      },
-                      title: '推理档位来自宿主模型目录：该模型声明了哪些档位就只列哪些',
-                    },
-                    h('option', { value: '' }, '默认档位 (推荐)'),
-                    ...effortChoicesOf(finalRef).map((effort) =>
-                      h('option', { key: `effort-${effort.id}`, value: effort.id }, effort.name ? String(effort.name) : String(effort.id)),
-                    ),
-                    finalRef.reasoningEffort && !effortChoicesOf(finalRef).some((effort) => effort.id === finalRef.reasoningEffort)
-                      ? h('option', { key: 'effort-stale', value: finalRef.reasoningEffort }, `${finalRef.reasoningEffort}（当前值）`)
-                      : null,
-                  ),
-                  h(
-                    'span',
-                    { className: 'ep-row-hint' },
-                    '仅作展示：③ 终裁由该模型执行',
-                  ),
-                ),
-              ),
-
-              // Daily Worker Model
-              h(
-                'div',
-                { className: 'ep-form-item' },
-                h('label', { className: 'ep-form-label' }, '🛠️ 日常主力施工模型（专家下发指派单后负责具体编码与收尾）'),
-                h(
-                  'div',
-                  { className: 'ep-form-control-row' },
-                  h(
-                    'select',
-                    {
-                      className: 'ep-select',
-                      value: workerRef.model ? `${workerRef.provider}/${workerRef.model}` : '',
-                      onChange: (e) => {
-                        const picked = selectionOf(e.target.value);
-                        if (picked !== undefined) onSave({ ...cfg, workerModel: picked });
-                      },
-                    },
-                    h('option', { value: '' }, '— 不指定（仅展示用）—'),
-                    staleOption(workerRef),
-                    ...modelGroups.map((group) =>
-                      h(
-                        'optgroup',
-                        { key: group.id, label: group.label },
-                        ...group.models.map((m) =>
-                          h('option', { key: `${m.provider}/${m.model}`, value: `${m.provider}/${m.model}` }, m.label),
-                        ),
-                      ),
-                    ),
-                  ),
-                  h(
-                    'span',
-                    { className: 'ep-row-hint' },
-                    '仅作展示：专家下发指派单后由主力模型接力施工',
-                  ),
-                ),
-              ),
-
-              // Cross-Reviewer Model
-              h(
-                'div',
-                { className: 'ep-form-item' },
-                h('label', { className: 'ep-form-label' }, '🔍 ② 交叉互审官（逐条挑刺并收敛方案）'),
-                h(
-                  'div',
-                  { className: 'ep-form-control-row' },
-                  h(
-                    'select',
-                    {
-                      className: 'ep-select',
-                      value: reviewerRef.model ? `${reviewerRef.provider}/${reviewerRef.model}` : '',
-                      onChange: (e) => {
-                        const picked = selectionOf(e.target.value);
-                        if (picked !== undefined) onSave({ ...cfg, reviewer: picked });
-                      },
-                    },
-                    h('option', { value: '' }, '— 留空＝用第一位取证专家 —'),
-                    staleOption(reviewerRef),
-                    ...modelGroups.map((group) =>
-                      h(
-                        'optgroup',
-                        { key: group.id, label: group.label },
-                        ...group.models.map((m) =>
-                          h('option', { key: `${m.provider}/${m.model}`, value: `${m.provider}/${m.model}` }, m.label),
-                        ),
-                      ),
-                    ),
-                  ),
-                  h(
-                    'span',
-                    { className: 'ep-switch-row', style: { opacity: 0.75 } },
-                    h('span', null, '② 交叉互审：固定开启（多轮评审不可跳过）'),
-                  ),
-                ),
-              ),
-            ),
-
-            h(
-              'div',
-              { className: 'ep-subhead', style: { display: 'flex', alignItems: 'center', gap: '8px' } },
-              `① 独立取证专家（已启用 ${(cfg.panelists ?? []).length} 个）`,
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'ep-link-btn',
-                  onClick: () => {
-                    try {
-                      const refresh = hostModelService && hostModelService.catalog && hostModelService.catalog.refresh;
-                      if (typeof refresh === 'function') refresh.call(hostModelService.catalog);
-                    } catch {
-                      /* 目录不可用时保持当前列表 */
-                    }
-                  },
-                },
-                '重新加载模型目录',
-              ),
-            ),
-            h('p', { className: 'ep-card-desc' }, '点击切换「● 已启用 / ○ 已暂停」；未启用的模型在任何情况下都不会被启动。'),
-            h(
-              'div',
-              { className: 'ep-roster-grid' },
-              ...modelOptions.map((m) => {
-                const checked = isPanelistChecked(m);
-                const orderIdx = (cfg.panelists ?? []).findIndex((p) => p.provider === m.provider && p.model === m.model);
-                return h(
-                  'div',
-                  {
-                    key: `${m.provider}/${m.model}`,
-                    className: `ep-roster-item${checked ? ' ep-roster-item-on' : ''}`,
-                    onClick: () => togglePanelist(m),
-                  },
-                  h(
-                    'div',
-                    { className: 'ep-roster-item-top' },
-                    h('span', { className: 'ep-roster-check' }, checked ? `● 已启用 #${orderIdx + 1}` : '○ 已暂停'),
-                  ),
-                  h('div', { className: 'ep-roster-name' }, m.label),
-                  h('code', { className: 'ep-route-tag' }, `${m.provider}/${m.model}`),
-                );
-              }),
-              modelOptions.length === 0
-                ? h(
-                    'div',
-                    { className: 'ep-empty', key: 'no-models' },
-                    hostCatalog.status === 'error'
-                      ? `宿主的模型目录读取失败：${hostCatalog.error || '未知错误'}。修好 DSH 的 provider 配置后点上方「重新加载」。`
-                      : '宿主的模型目录还没返回任何模型：先在 DSH 里把 provider / 模型凭据配好，这里会自动列出与新会话窗口同源的模型列表。',
-                  )
-                : null,
-            ),
-          ),
-
-          // Card 4: Confirmation Policy & Anti-Hang Safety Budgets
-          h(
-            'section',
-            { className: 'ep-card' },
-            h(
-              'div',
-              { className: 'ep-card-head' },
-              h('div', null,
-                h('h3', { className: 'ep-card-title' }, '2. 门禁与收口预算'),
-                h('p', { className: 'ep-card-desc' }, '开启人工确认后，召唤专家时仅弹出一个「✅ 确认启动 / ❌ 暂不启动」极简确认卡；步数与超时熔断可防止子会话无限跑下去卡死主会话。'),
-              ),
-            ),
-            h(
-              'div',
-              { className: 'ep-budget-grid' },
-              h(
-                'div',
-                { className: 'ep-budget-box' },
-                h('div', { className: 'ep-budget-title' }, '🛡️ 启动前本人人工确认'),
-                h(
-                  'label',
-                  { className: 'ep-switch-row', style: { marginTop: '6px' } },
-                  h('input', {
-                    type: 'checkbox',
-                    checked: cfg.requireApproval !== false,
-                    onChange: (e) => onSave({ ...cfg, requireApproval: e.target.checked }),
-                  }),
-                  h('span', null, cfg.requireApproval !== false ? '已开启（每次启动弹极简一键确认卡）' : '已关闭（召唤即刻全自动执行，零弹窗）'),
-                ),
-              ),
-
-              h(
-                'div',
-                { className: 'ep-budget-box' },
-                h('div', { className: 'ep-budget-title' }, `⚡ 单次专家最大步数预算（当前: ${cfg.maxStepsPerExpert || 30} 步）`),
-                h(
-                  'div',
-                  { className: 'ep-step-chips' },
-                  ...[20, 30, 40, 60, 90].map((n) =>
-                    h(
-                      'button',
-                      {
-                        key: n,
-                        type: 'button',
-                        className: `ep-step-chip${(cfg.maxStepsPerExpert || 30) === n ? ' ep-step-chip-on' : ''}`,
-                        onClick: () => onSave({ ...cfg, maxStepsPerExpert: n }),
-                      },
-                      `${n} 步`,
-                    ),
-                  ),
-                ),
-              ),
-
-              h(
-                'div',
-                { className: 'ep-budget-box' },
-                h('div', { className: 'ep-budget-title' }, `⏱ 单次有效工作时长上限（当前: ${Math.round((cfg.expertTimeoutSeconds || 1800) / 60)} 分钟 · 不含工具执行等待）`),
-                h(
-                  'div',
-                  { className: 'ep-step-chips' },
-                  ...[600, 900, 1200, 1800, 2700].map((s) =>
-                    h(
-                      'button',
-                      {
-                        key: s,
-                        type: 'button',
-                        className: `ep-step-chip${(cfg.expertTimeoutSeconds || 1800) === s ? ' ep-step-chip-on' : ''}`,
-                        onClick: () => onSave({ ...cfg, expertTimeoutSeconds: s }),
-                      },
-                      `${Math.round(s / 60)} 分钟`,
-                    ),
-                  ),
-                ),
-              ),
-
-
-            ),
-          ),
-
-          h(
-            'div',
-            { className: 'ep-save-bar' },
-            h(
-              'span',
-              { className: 'ep-save-hint' },
-              saving ? '正在同步保存设置…' : banner || '✅ 所有修改均已自动保存，下次在对话中 @专家 或自然语言召唤时立即按此配置执行。',
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'ep-action-btn ep-action-primary',
-                onClick: () => onSave(cfg, true),
-              },
-              '💾 立即保存并同步到宿主',
-            ),
-          ),
-        );
-      }
-
-      function ExpertPanel(props) {
-        const currentSessionId = typeof props?.sessionId === 'string' ? props.sessionId : undefined;
-        let allRuns = [];
-        try {
-          allRuns = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot) ?? [];
-        } catch {
-          allRuns = [];
-        }
-
-        const [mainTab, setMainTab] = React.useState('monitor'); // 'monitor' | 'settings'
-        const [apiOnline, setApiOnline] = React.useState(false);
-        const [cfg, setCfg] = React.useState(() => readLocalSettings());
-        const [promptInput, setPromptInput] = React.useState('');
-        const [statusBanner, setStatusBanner] = React.useState('');
-        const [busyAction, setBusyAction] = React.useState(false);
-        const syncedLocalOnce = React.useRef(false);
-
-        const pollHost = React.useCallback(async () => {
-          try {
-            const data = await callHostApi('state');
-            hostState = data;
-            setApiOnline(true);
-            if (!syncedLocalOnce.current) {
-              syncedLocalOnce.current = true;
-              const localRaw = localStorage.getItem(STORAGE_SLOT);
-              if (localRaw) {
-                try {
-                  const localCfg = JSON.parse(localRaw);
-                  await callHostApi('config', 'PUT', localCfg);
-                } catch {}
-              } else if (data.config) {
-                setCfg((prev) => ({ ...prev, ...data.config }));
-                writeLocalSettings({ ...DEFAULT_CONFIG, ...data.config });
-              }
-            } else if (data.config) {
-              setCfg((prev) => ({ ...prev, ...data.config }));
-            }
-            rebuildMerged();
-          } catch {
-            setApiOnline(false);
-          }
-        }, []);
-
-        React.useEffect(() => {
-          let active = true;
-          let timer;
-          const loop = async () => {
-            if (!active) return;
-            await pollHost();
-            if (!active) return;
-            const hasLive = mergedRows.some((r) => r.activity === 'running');
-            timer = setTimeout(loop, hasLive ? 2200 : 5000);
-          };
-          loop();
-          return () => {
-            active = false;
-            clearTimeout(timer);
-          };
-        }, [pollHost]);
-
-        const handleSaveConfig = async (nextCfg, explicitToast = false) => {
-          setCfg(nextCfg);
-          writeLocalSettings(nextCfg);
-          setBusyAction(true);
-          try {
-            const res = await callHostApi('config', 'PUT', nextCfg);
-            if (res?.state?.config) {
-              setCfg((prev) => ({ ...prev, ...res.state.config }));
-            }
-            setStatusBanner('✅ 设置已实时保存并同步至宿主引擎（零重启立即生效）');
-          } catch {
-            if (explicitToast) {
-              setStatusBanner('✅ 设置已保存在本地（重启一次 DSH 桌面端即可同步至宿主引擎）');
-            }
-          } finally {
-            setBusyAction(false);
-          }
-        };
-
-        const sessionRuns = currentSessionId
-          ? allRuns.filter((run) => run.sessionId === currentSessionId)
-          : allRuns;
-
-        const [scope, setScope] = React.useState('auto');
-        const effectiveScope = scope === 'auto' ? (sessionRuns.length > 0 ? 'session' : 'all') : scope;
-
-        const displayedRuns = effectiveScope === 'session' ? sessionRuns : allRuns;
-        const live = allRuns.filter((run) => run.activity === 'running');
-        const consult = displayedRuns.filter((run) => run.tier === '会诊' || run.tier === '互审').length;
-        const arbiter = displayedRuns.filter((run) => run.tier === '终裁').length;
-        const totalSteps = displayedRuns.reduce((acc, r) => acc + (r.steps || 0), 0);
-        const totalTokens = displayedRuns.reduce((acc, r) => acc + (r.totalTokens || 0), 0);
-
-        const handleStop = async (childId, sessionId) => {
-          setBusyAction(true);
-          try {
-            await callHostApi('stop', 'POST', { childId, sessionId: sessionId || currentSessionId });
-            setStatusBanner('✅ 已发送中断收尾信号，专家将立即汇总已完成部分并释放主会话。');
-            await pollHost();
-          } catch (err) {
-            setStatusBanner(`⚠️ 中断请求需重启生效或直接进入子会话点停止 (${err.message})`);
-          } finally {
-            setBusyAction(false);
-          }
-        };
-
-        const handleSummonByPreset = async () => {
-          const cmd = promptInput.trim();
-          setBusyAction(true);
-          try {
-            const res = await callHostApi('summon', 'POST', {
-              sessionId: currentSessionId,
-              command: cmd,
-            });
-            setStatusBanner(res.message ? res.message.split('\n')[0] : `⚡ 已按预设启动: /expert ${cmd}`);
-            setPromptInput('');
-            await pollHost();
-          } catch {
-            try {
-              await navigator.clipboard?.writeText(`/expert ${cmd}`);
-            } catch {}
-            setStatusBanner(`📋 已复制「/expert ${cmd}」到剪贴板（重启 DSH 后支持面板一键直接触发）`);
-          } finally {
-            setBusyAction(false);
-          }
-        };
-
-        const handleQuickFollowup = async (run, question) => {
-          const target = run.teamMemberName || run.childId.slice(0, 8);
-          setBusyAction(true);
-          try {
-            const res = await callHostApi('summon', 'POST', {
-              sessionId: run.sessionId || currentSessionId,
-              command: `ask ${target} ${question}`,
-            });
-            setStatusBanner(res.message || `⚡ 已向 ${run.expert} (${target}) 发送追问`);
-            await pollHost();
-          } catch {
-            try {
-              await navigator.clipboard?.writeText(`/expert ask ${target} ${question}`);
-            } catch {}
-            setStatusBanner(`📋 已复制「/expert ask ${target} ${question}」到剪贴板，粘贴到输入框即可发送`);
-          } finally {
-            setBusyAction(false);
-          }
-        };
-
-        const pipelineLabel = cfg.enableArbiter !== false
-          ? '多轮评审 · ① 取证 → ② 互审 → ③ 终裁'
-          : '多轮评审 · ① 取证 → ② 互审（终裁关闭）';
-        const currentModeObj = { title: pipelineLabel, tone: 'review', badge: '多轮评审' };
-        const finalRef = cfg.finalExpert ?? DEFAULT_CONFIG.finalExpert;
-        const workerRef = cfg.workerModel ?? DEFAULT_CONFIG.workerModel;
-
-        return h(
-          'div',
-          { className: 'ep-scroll-shell' },
-          h('style', null, EP_CSS),
-          h(
-          'div',
-          { className: 'ep-panel' },
-
-          // Top Hero Header with Mode Summary & View Switcher
-          h(
-            'header',
-            { className: 'ep-head' },
-            h(
-              'div',
-              { className: 'ep-head-text' },
-              h(
-                'div',
-                { className: 'ep-title-row' },
-                h('h2', { className: 'ep-title' }, '⚡ 专家团'),
-                h(
-                  'span',
-                  {
-                    className: `ep-badge ep-tone-${currentModeObj.tone}`,
-                    style: { cursor: 'pointer' },
-                    onClick: () => setMainTab('settings'),
-                    title: '点击进入设置中心修改默认启动模式',
-                  },
-                  `当前预设: ${currentModeObj.title}`,
-                ),
-              ),
-              h(
-                'p',
-                { className: 'ep-subtitle' },
-                (cfg.panelists ?? []).length === 0
-                  ? '还没有配置阵容：到「⚙️ 设置」的模型选择器里至少选一位取证专家。未配置前 /expert 与 @专家 不会启动任何模型。'
-                  : '流程、阵容与预算都在本页预设完成。日常对话只需输入 @专家 或说「请专家看看」，点一次确认即可启动多轮评审。',
-              ),
-            ),
-            h(
-              'div',
-              { className: 'ep-nav-bar' },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: `ep-nav-btn${mainTab === 'monitor' ? ' ep-nav-btn-active' : ''}`,
-                  onClick: () => setMainTab('monitor'),
-                },
-                `📊 运行记录 (${allRuns.length})`,
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: `ep-nav-btn${mainTab === 'settings' ? ' ep-nav-btn-active' : ''}`,
-                  onClick: () => setMainTab('settings'),
-                },
-                '⚙️ 设置',
-              ),
-            ),
-          ),
-
-          // Live running banner with 1-click anti-hang Stop button!
-          live.length > 0
-            ? h(
-                'section',
-                { className: 'ep-live-banner' },
-                h(
-                  'div',
-                  { className: 'ep-live-banner-info' },
-                  h('span', { className: 'ep-dot ep-dot-live' }),
-                  h(
-                    'div',
-                    null,
-                    h(
-                      'strong',
-                      null,
-                      `正在运行 ${live.length} 位专家：${live.map((r) => `${r.expert} (第 ${r.steps || 1}/${r.maxSteps || 18} 步)`).join('、')}`,
-                    ),
-                    h(
-                      'div',
-                      { className: 'ep-live-banner-sub' },
-                      '已启用步数上限与超时自动收尾保护。若你希望主会话立刻恢复响应，可点击右侧按钮立即收尾移交。',
-                    ),
-                  ),
-                ),
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'ep-stop-btn ep-stop-btn-lg',
-                    disabled: busyAction,
-                    onClick: () => handleStop(live[0]?.childId, live[0]?.sessionId),
-                  },
-                  '⏹ 立即收尾并解除主会话等待',
-                ),
-              )
-            : null,
-
-          mainTab === 'settings'
-            ? h(SettingsView, {
-                cfg,
-                onSave: handleSaveConfig,
-                saving: busyAction,
-                banner: statusBanner,
-              })
-            : h(
-                React.Fragment,
-                null,
-                // Quick Console Bar
-                h(
-                  'section',
-                  { className: 'ep-console' },
-                  h(
-                    'div',
-                    { className: 'ep-console-top' },
-                    h(
-                      'div',
-                      { className: 'ep-preset-summary' },
-                      h('span', { className: 'ep-preset-label' }, '当前生效预设：'),
-                      h('strong', null, currentModeObj.title),
-                      h(
-                        'span',
-                        { className: 'ep-preset-detail' },
-                        `（① 取证: ${(cfg.panelists ?? []).map((p) => p.label).join(' + ') || '—'} → ② 互审: ${cfg.reviewer?.label || '—'}${cfg.enableArbiter !== false ? ` → ③ 终裁: ${finalRef.label}` : '（终裁关闭）'}）`,
-                      ),
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'ep-link-btn',
-                        onClick: () => setMainTab('settings'),
-                      },
-                      '⚙️ 修改阵容与预算 ›',
-                    ),
-                  ),
-
-                  h(
-                    'div',
-                    { className: 'ep-console-row' },
-                    h('input', {
-                      type: 'text',
-                      className: 'ep-input',
-                      placeholder: '输入问题一键发起多轮评审，或在对话里直接说「@专家 帮我看看这个问题」…',
-                      value: promptInput,
-                      onChange: (e) => setPromptInput(e.target.value),
-                      onKeyDown: (e) => {
-                        if (e.key === 'Enter') handleSummonByPreset();
-                      },
-                    }),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'ep-action-btn ep-action-primary',
-                        disabled: busyAction,
-                        onClick: () => handleSummonByPreset(),
-                      },
-                      '⚡ 发起多轮评审',
-                    ),
-                  ),
-
-                  h(
-                    'div',
-                    { className: 'ep-takeover-bar' },
-                    h('span', { className: 'ep-takeover-label' }, '流程固定为多轮评审，无单专家 / 原地接管模式；可在'),
-                    h(
-                      'button',
-                      { type: 'button', className: 'ep-link-btn', onClick: () => setMainTab('settings') },
-                      '设置',
-                    ),
-                    h('span', { className: 'ep-takeover-label' }, '中调整阵容与终裁开关。'),
-                  ),
-                  statusBanner ? h('div', { className: 'ep-status-banner' }, statusBanner) : null,
-                ),
-
-                h(
-                  'section',
-                  { className: 'ep-stats' },
-                  Stat({
-                    label: effectiveScope === 'session' ? '当前会话记录' : '全工作区历史记录',
-                    value: displayedRuns.length,
-                    sub: `全库共 ${allRuns.length} 次运行 · ${consult} 次会诊/互审`,
-                  }),
-                  Stat({
-                    label: '专家累计排查步数',
-                    value: totalSteps,
-                    sub: `单次预算上限 ${cfg.maxStepsPerExpert || 30} 步`,
-                    tone: 'consult',
-                  }),
-                  Stat({
-                    label: '累计 Token 吞吐',
-                    value: formatTokens(totalTokens) || '0',
-                    sub: '含缓存读取与裁决输出',
-                    tone: 'review',
-                  }),
-                  Stat({
-                    label: '终裁/接管动用',
-                    value: arbiter,
-                    sub: live.length > 0 ? `${live.length} 位专家运行中` : '当前无阻塞运行',
-                    tone: arbiter > 0 ? 'final' : live.length > 0 ? 'live' : undefined,
-                  }),
-                ),
-
-                h(
-                  'div',
-                  { className: 'ep-scope-bar' },
-                  h(
-                    'div',
-                    { className: 'ep-tabs' },
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: `ep-tab${effectiveScope === 'all' ? ' ep-tab-active' : ''}`,
-                        onClick: () => setScope('all'),
-                      },
-                      `全部历史记录 (${allRuns.length})`,
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: `ep-tab${effectiveScope === 'session' ? ' ep-tab-active' : ''}`,
-                        onClick: () => setScope('session'),
-                      },
-                      `仅看当前会话 (${sessionRuns.length})`,
-                    ),
-                  ),
-                  h(
-                    'div',
-                    { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-                    h(
-                      'span',
-                      { className: 'ep-scope-hint' },
-                      apiOnline ? '🟢 跨工作区历史引擎已连接' : '🟡 前端会话投影模式',
-                    ),
-                    Chip({
-                      children: '↻ 刷新',
-                      onClick: () => {
-                        refreshedParents.clear();
-                        reconcile();
-                        pollHost();
-                      },
-                    }),
-                  ),
-                ),
-
-                displayedRuns.length === 0
-                  ? h(
-                      'section',
-                      { className: 'ep-empty' },
-                      h('div', { className: 'ep-empty-icon', 'aria-hidden': true }, '⚡'),
-                      h(
-                        'h3',
-                        { className: 'ep-empty-title' },
-                        effectiveScope === 'session' ? '当前会话还没有召集过专家团' : '暂未扫描到专家团运行记录',
-                      ),
-                      h(
-                        'p',
-                        { className: 'ep-empty-text' },
-                        effectiveScope === 'session' && allRuns.length > 0
-                          ? `其他工作区会话共有 ${allRuns.length} 条专家运行记录，点击下方按钮即可查看：`
-                          : '现在你可以在对话中直接说「@专家 帮我看看这个问题」或点击上方按钮一键启动。',
-                      ),
-                      effectiveScope === 'session' && allRuns.length > 0
-                        ? h(
-                            'div',
-                            { style: { marginTop: '10px' } },
-                            Chip({
-                              children: `查看全部历史记录 (${allRuns.length}) ›`,
-                              onClick: () => setScope('all'),
-                              tone: 'ok',
-                            }),
-                          )
-                        : null,
-                    )
-                  : h(
-                      'section',
-                      { className: 'ep-list-wrap' },
-                      h(
-                        'ul',
-                        { className: 'ep-list' },
-                        ...displayedRuns.map((run) =>
-                          h(RunRow, {
-                            key: run.childId,
-                            run,
-                            isCurrentSession: currentSessionId && run.sessionId === currentSessionId,
-                            onOpen: openExpertSession,
-                            onStop: handleStop,
-                            onQuickFollowup: handleQuickFollowup,
-                          }),
-                        ),
-                      ),
-                    ),
-              ),
-          ),
-        );
-      }
-
-      // 左侧栏全局面板：main（页面）+ sidebar.panellist（图标入口，order 16 位于「自进化」order 15 正下方）
-      // 复用宿主自己的模型目录：设置页的模型下拉与「新会话窗口」读的是同一份数据
-      // （服务由 @deepseek-ai/dsh-client-ui-model-selection 提供，已在 package.json 的 dsh.client.inject 声明）。
-      // 服务若已就绪就先同步取一次，避免设置页首帧显示成「目录不可用」；没就绪则等 inject 回调。
       try {
         const ready = typeof ctx.get === 'function' ? ctx.get('modelDirectories') : null;
         if (ready) hostModelService = ready;
@@ -1710,7 +3390,7 @@ window.__ModuleLoader__.load({
       });
 
       ctx.slots.inject('main', () =>
-        ctx.slots.register({ name: 'main', key: 'expert-panel' }, (props) => h(ExpertPanel, props)),
+        ctx.slots.register({ name: 'main', key: 'expert-panel' }, (props) => h(ExpertPanel, { ...props, store, openSession: openExpertSession })),
       );
       ctx.slots.inject('sidebar.panellist', () =>
         ctx.slots.register(
@@ -1718,7 +3398,7 @@ window.__ModuleLoader__.load({
             name: 'sidebar.panellist',
             id: 'expert-panel',
             order: 16,
-            label: () => '专家团',
+            label: () => 'DSH 专家团',
           },
           ExpertPanelIcon,
         ),
@@ -1727,305 +3407,689 @@ window.__ModuleLoader__.load({
 
     const EP_CSS = `
 /* ──────────────────────────────────────────────────────────────
-   专家团 · 极简设计系统
-   刻度: 间距 4/8/12/16/24/32 · 字号 11/12.5/15/20 · 圆角 6/10/999
-   色彩: 单主色 indigo + emerald(成功) + amber(警告) + red(错误)
-   原则: 卡片不画边框，用间距与背景层级区分；不嵌套卡片
+   DSH 专家团 · 一套语言
+   间距 4/8/12/16/24/32 · 字号 10.5/11.5/12.5/14.5/20
+   圆角 8/10/14/999 · 单主色 indigo + 语义色
+   动效 token：4 个时长 · 三条曲线 · 三档位移
    ────────────────────────────────────────────────────────────── */
 
-/* main 插槽的父容器不滚动，面板必须自己成为滚动容器（红线：不可改） */
 .ep-scroll-shell{
-  height:100%;
-  width:100%;
-  box-sizing:border-box;
-  overflow-y:auto;
-  overflow-x:hidden;
+  height:100%;width:100%;box-sizing:border-box;
+  overflow-y:auto;overflow-x:clip;
   overscroll-behavior:contain;
   -webkit-overflow-scrolling:touch;
   scrollbar-gutter:stable;
 }
 
 .ep-panel{
-  --ep-accent:#6366f1;
-  --ep-accent-soft:color-mix(in srgb,#6366f1 14%,transparent);
+  min-height:100%;
+  --ep-accent:#5b6cff;
+  --ep-accent-strong:#4f5ff0;
+  --ep-accent-soft:color-mix(in srgb,#5b6cff 13%,transparent);
+  --ep-link:color-mix(in srgb,var(--ep-accent) 78%,var(--ep-fg));
   --ep-ok:#10b981;
   --ep-warn:#f59e0b;
   --ep-err:#ef4444;
-  --ep-line:color-mix(in srgb,var(--dsw-alias-border-l1,#3f3f46) 60%,transparent);
+  --ep-base:var(--dsw-alias-bg-base,#09090b);
   --ep-surface:var(--dsw-alias-bg-layer-1,#18181b);
   --ep-surface-2:var(--dsw-alias-bg-layer-2,#27272a);
   --ep-fg:var(--dsw-alias-label-primary,#e4e4e7);
   --ep-fg-2:var(--dsw-alias-label-secondary,#a1a1aa);
-  --ep-fg-3:var(--dsw-alias-label-tertiary,#71717a);
+  --ep-fg-3:color-mix(in srgb,var(--dsw-alias-label-tertiary,#71717a) 58%,var(--dsw-alias-label-secondary,#a1a1aa));
+  --ep-line:color-mix(in srgb,var(--dsw-alias-border-l1,#3f3f46) 58%,transparent);
+  --ep-line-strong:color-mix(in srgb,var(--dsw-alias-border-l1,#3f3f46) 88%,transparent);
   --ep-mono:'SF Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
-
+  --ep-dur-xs:100ms;
+  --ep-dur-sm:180ms;
+  --ep-dur-md:260ms;
+  --ep-dur-lg:380ms;
+  --ep-ease-out:cubic-bezier(.22,1,.36,1);
+  --ep-ease-io:cubic-bezier(.4,0,.2,1);
+  --ep-ease-exit:cubic-bezier(.3,0,.8,.15);
+  --ep-dist-xs:4px;
+  --ep-dist-sm:8px;
+  --ep-dist-md:14px;
   color:var(--ep-fg);
-  font-size:12.5px;
-  line-height:1.6;
-  padding:24px 24px 32px;
-  display:flex;
-  flex-direction:column;
-  gap:24px;
-  max-width:940px;
-  margin:0 auto;
-  min-width:0;
-  font-feature-settings:"tnum" 1;
+  font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Segoe UI',sans-serif;
+  font-size:12.5px;line-height:1.6;
+  padding:26px 24px 48px;
+  display:flex;flex-direction:column;gap:20px;
+  max-width:980px;margin:0 auto;min-width:0;
+  font-feature-settings:'tnum' 1;
   -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
 }
+
+.ep-panel *{box-sizing:border-box}
+.ep-panel button,.ep-panel input,.ep-panel textarea,.ep-panel select{font-family:inherit}
+.ep-panel :focus-visible{outline:2px solid color-mix(in srgb,var(--ep-accent) 75%,transparent);outline-offset:2px}
 
 /* ── 页头 ────────────────────────────────────────────── */
-.ep-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
-.ep-head-text{min-width:0;flex:1}
-.ep-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.ep-title{margin:0;font-size:17px;font-weight:640;letter-spacing:-.01em;line-height:1.35}
-.ep-subtitle{margin:6px 0 0;color:var(--ep-fg-3);font-size:12.5px;line-height:1.55;max-width:56ch}
-
-/* ── 页签（唯一导航，不再有第二套同形控件）──────────── */
-.ep-nav-bar{display:inline-flex;gap:2px;align-self:center}
-.ep-nav-btn{
-  border:none;background:transparent;color:var(--ep-fg-3);
-  padding:6px 12px;border-radius:6px;cursor:pointer;
-  font-size:12.5px;font-weight:500;font-family:inherit;
-  transition:color .15s cubic-bezier(.2,0,.38,.9),background .15s cubic-bezier(.2,0,.38,.9);
+.ep-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;min-width:0}
+.ep-brand{display:flex;align-items:flex-start;gap:11px;min-width:0;flex:1}
+.ep-mark{
+  width:34px;height:34px;border-radius:11px;flex:none;display:grid;place-items:center;
+  color:#fff;background:linear-gradient(145deg,#6d7cff,#4f5ff0 55%,#3d4bd6);
+  box-shadow:0 6px 18px color-mix(in srgb,#5b6cff 26%,transparent),inset 0 1px 0 rgba(255,255,255,.24);
 }
-.ep-nav-btn:hover{color:var(--ep-fg);background:var(--ep-surface)}
-.ep-nav-btn-active{color:var(--ep-fg);background:var(--ep-surface);font-weight:600}
-
-/* ── 分级页签（范围切换）→ 纯文字 ───────────────────── */
-.ep-tabs{display:inline-flex;gap:12px;align-items:center}
-.ep-tab{
-  border:none;background:none;padding:0;cursor:pointer;font-family:inherit;
-  color:var(--ep-fg-3);font-size:12.5px;transition:color .15s;
+.ep-brand-copy{min-width:0}
+.ep-brand-copy h1{margin:0;font-size:20px;font-weight:650;letter-spacing:-.02em;line-height:1.3}
+.ep-brand-copy p{margin:3px 0 0;color:var(--ep-fg-2);opacity:.86;text-wrap:balance;font-size:12.5px;line-height:1.55;max-width:62ch}
+.ep-head-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.ep-roster-summary{
+  display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;
+  border:1px solid var(--ep-line);border-radius:999px;background:transparent;color:var(--ep-fg-2);
+  font-size:11.5px;cursor:pointer;max-width:100%;min-width:0;
+  transition:background var(--ep-dur-sm) var(--ep-ease-io),border-color var(--ep-dur-sm) var(--ep-ease-io),color var(--ep-dur-sm) var(--ep-ease-io);
 }
-.ep-tab:hover{color:var(--ep-fg-2)}
-.ep-tab-active{color:var(--ep-accent);font-weight:600}
+.ep-roster-summary span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ep-roster-summary-extra{color:var(--ep-fg-2);opacity:.8;font-weight:400}
+.ep-roster-summary-chevron{color:var(--ep-fg-3);opacity:.7;flex:none}
+.ep-roster-summary-empty{color:var(--ep-warn);border-color:color-mix(in srgb,var(--ep-warn) 36%,transparent);background:color-mix(in srgb,var(--ep-warn) 7%,transparent)}
 
-/* ── 区块（无边框、无卡片背景）──────────────────────── */
-.ep-card{display:flex;flex-direction:column;gap:12px;min-width:0}
-.ep-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
-.ep-card-title{margin:0;font-size:15px;font-weight:620;letter-spacing:-.01em}
-.ep-subhead{margin:8px 0 0;font-size:12.5px;font-weight:600;color:var(--ep-fg-2)}
-.ep-card-desc{margin:4px 0 0;color:var(--ep-fg-3);font-size:12.5px;line-height:1.55;max-width:64ch}
-
-/* ── 控制台 ──────────────────────────────────────────── */
-.ep-console{display:flex;flex-direction:column;gap:12px;padding:12px 16px;border-radius:10px;background:var(--ep-surface)}
-.ep-console-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.ep-preset-summary{min-width:0;flex:1;font-size:12.5px;line-height:1.6}
-.ep-preset-label{color:var(--ep-fg-3)}
-.ep-preset-detail{color:var(--ep-fg-3);display:block;margin-top:2px;font-family:var(--ep-mono);font-size:11px}
-.ep-console-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.ep-console-row .ep-input{flex:1;min-width:200px}
-
-/* ── 输入控件 ────────────────────────────────────────── */
-.ep-input,.ep-select,.ep-select-sm{
-  box-sizing:border-box;
-  background:var(--dsw-alias-bg-base,#09090b);
-  border:1px solid var(--ep-line);
-  border-radius:6px;color:var(--ep-fg);
-  padding:6px 8px;font-size:12.5px;font-family:inherit;
-  transition:border-color .15s;
+/* ── 分段控件 ────────────────────────────────────────── */
+.ep-seg{
+  position:relative;display:inline-flex;align-items:center;gap:2px;
+  padding:2px;border-radius:9px;background:var(--ep-surface);border:1px solid var(--ep-line);
+  flex:none;isolation:isolate;
 }
-.ep-input:focus,.ep-select:focus{outline:none;border-color:var(--ep-accent)}
-.ep-select-sm{padding:4px 8px;font-size:12.5px}
-.ep-input::placeholder{color:var(--ep-fg-3)}
+.ep-seg-indicator{
+  position:absolute;top:2px;bottom:2px;left:0;border-radius:7px;
+  background:var(--ep-surface-2);box-shadow:0 1px 2px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.05);
+  transition:transform var(--ep-dur-sm) var(--ep-ease-out),width var(--ep-dur-sm) var(--ep-ease-out),opacity var(--ep-dur-xs);
+  z-index:0;
+}
+.ep-seg-btn{
+  position:relative;z-index:1;border:none;background:transparent;color:var(--ep-fg-2);
+  height:26px;padding:0 11px;border-radius:7px;font-size:12px;font-weight:500;cursor:pointer;
+  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
+  transition:color var(--ep-dur-sm) var(--ep-ease-io);
+}
+.ep-seg-btn-active{color:var(--ep-fg);font-weight:600}
+.ep-seg-badge{
+  min-width:16px;height:16px;padding:0 5px;border-radius:999px;display:inline-grid;place-items:center;
+  background:color-mix(in srgb,var(--ep-ok) 18%,transparent);color:var(--ep-ok);
+  font-size:10px;font-weight:650;font-variant-numeric:tabular-nums;
+}
+.ep-seg-dot{width:5px;height:5px;border-radius:999px;background:var(--ep-warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-warn) 14%,transparent)}
+.ep-seg-small .ep-seg-btn{height:24px;padding:0 9px;font-size:11.5px}
+
+/* ── 连接横幅 ────────────────────────────────────────── */
+.ep-connection{
+  display:flex;align-items:flex-start;gap:9px;padding:9px 12px;border-radius:10px;
+  background:color-mix(in srgb,var(--ep-err) 8%,transparent);
+  border:1px solid color-mix(in srgb,var(--ep-err) 24%,transparent);color:var(--ep-err);
+  animation:ep-rise-in var(--ep-dur-md) var(--ep-ease-out) both;
+}
+.ep-connection-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1;color:var(--ep-fg-2)}
+.ep-connection-copy strong{color:var(--ep-err);font-size:12px;font-weight:600}
+.ep-connection-copy span{font-size:11.5px;line-height:1.5}
+
+/* ── 发起区 ──────────────────────────────────────────── */
+.ep-composer{
+  display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:14px;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--ep-accent) 5%,var(--ep-surface)),var(--ep-surface));
+  border:1px solid color-mix(in srgb,var(--ep-accent) 18%,var(--ep-line));
+  box-shadow:0 1px 2px rgba(0,0,0,.04);
+}
+.ep-composer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ep-composer-title{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:620;color:var(--ep-fg)}
+.ep-composer-title svg{color:var(--ep-accent)}
+.ep-composer-preset{
+  display:inline-flex;align-items:center;gap:4px;border:none;background:transparent;color:var(--ep-fg-3);
+  font-size:11px;cursor:pointer;padding:3px 5px;border-radius:6px;max-width:100%;overflow:hidden;
+  transition:background var(--ep-dur-xs),color var(--ep-dur-xs);
+}
+.ep-composer-preset span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22ch}
+.ep-composer-off{color:var(--ep-warn)!important}
+.ep-composer-body{display:flex;align-items:flex-end;gap:10px;min-width:0}
+.ep-textarea{
+  flex:1;min-width:0;min-height:52px;max-height:140px;resize:none;
+  background:var(--ep-base);border:1px solid var(--ep-line);border-radius:10px;
+  color:var(--ep-fg);padding:9px 11px;font-size:12.5px;line-height:1.55;
+  transition:border-color var(--ep-dur-sm) var(--ep-ease-io),box-shadow var(--ep-dur-sm) var(--ep-ease-io);
+}
+.ep-textarea::placeholder{color:var(--ep-fg-3)}
+.ep-textarea:focus{outline:none;border-color:color-mix(in srgb,var(--ep-accent) 60%,var(--ep-line));box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-accent) 13%,transparent)}
+.ep-composer-actions{display:flex;align-items:center;gap:6px;flex:none;padding-bottom:1px}
+.ep-composer-hint{margin:0;color:var(--ep-fg-2);font-size:10.5px;display:flex;align-items:center;gap:4px;min-height:14px;opacity:.82}
+.ep-composer-hint-warn{color:var(--ep-warn)}
+
+/* ── 运行横幅 ────────────────────────────────────────── */
+.ep-live-strip{
+  display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;
+  background:color-mix(in srgb,var(--ep-ok) 8%,var(--ep-surface));
+  border:1px solid color-mix(in srgb,var(--ep-ok) 24%,var(--ep-line));
+}
+.ep-live-dot{width:7px;height:7px;border-radius:999px;background:var(--ep-accent);flex:none;position:relative}
+.ep-live-dot::after{content:'';position:absolute;inset:-4px;border-radius:999px;border:1px solid var(--ep-accent);opacity:.35;animation:ep-pulse 2.4s var(--ep-ease-io) infinite}
+.ep-live-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+.ep-live-copy strong{font-size:12px;font-weight:600;color:var(--ep-ok)}
+.ep-live-copy span{font-size:11px;color:var(--ep-fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ep-live-actions{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap}
+
+/* ── 运行卡 ──────────────────────────────────────────── */
+.ep-live-runs,.ep-history{display:flex;flex-direction:column;gap:12px;min-width:0}
+.ep-run{
+  display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:14px;
+  background:var(--ep-surface);border:1px solid var(--ep-line);
+  contain:layout style;min-width:0;
+  transition:border-color var(--ep-dur-sm) var(--ep-ease-io),background var(--ep-dur-sm) var(--ep-ease-io);
+}
+.ep-run-live{border-color:color-mix(in srgb,var(--ep-accent) 30%,var(--ep-line));background:linear-gradient(180deg,color-mix(in srgb,var(--ep-accent) 4%,var(--ep-surface)),var(--ep-surface))}
+.ep-run-error{border-color:color-mix(in srgb,var(--ep-err) 30%,var(--ep-line))}
+.ep-run-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;min-width:0}
+.ep-run-head-main{min-width:0;flex:1}
+.ep-run-title-row{display:flex;align-items:center;gap:8px;min-width:0}
+.ep-run-title-row .ep-status-dot{transform:translateY(1px)}
+.ep-run-degraded-note{display:flex;align-items:center;gap:5px;margin:2px 0 0;padding-left:2px;color:var(--ep-warn);font-size:10.5px;line-height:1.5}
+.ep-run-title{margin:0;font-size:14.5px;font-weight:620;letter-spacing:-.01em;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ep-run-elapsed{font-size:11px;color:var(--ep-fg-3);font-family:var(--ep-mono);font-variant-numeric:tabular-nums;flex:none}
+.ep-run-subtitle{margin:3px 0 0;color:var(--ep-fg-2);opacity:.82;font-size:11.5px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:72ch}
+.ep-run-head-meta{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none;max-width:42%}
+.ep-run-meta{font-size:10.5px;color:color-mix(in srgb,var(--ep-fg-2) 72%,var(--ep-fg-3));font-family:var(--ep-mono);font-variant-numeric:tabular-nums;text-align:right;line-height:1.5}
+
+/* ── 三阶段 ──────────────────────────────────────────── */
+.ep-stages{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;min-width:0}
+.ep-stage{position:relative;padding-top:18px;min-width:0}
+.ep-stage::before{content:'';position:absolute;top:7px;left:10px;right:-10px;height:1px;background:var(--ep-line)}
+.ep-stage:last-child::before{display:none}
+.ep-stage-done::before{background:color-mix(in srgb,var(--ep-ok) 45%,var(--ep-line))}
+.ep-stage-running::before{background:linear-gradient(90deg,var(--ep-accent),var(--ep-line))}
+.ep-stage-degraded::before{background:linear-gradient(90deg,var(--ep-warn),var(--ep-line))}
+.ep-stage-node{
+  position:absolute;top:0;left:0;width:20px;height:20px;border-radius:999px;
+  display:grid;place-items:center;font-size:10px;font-weight:650;line-height:1;
+  background:var(--ep-surface);border:1px solid var(--ep-line);color:var(--ep-fg-3);
+  transition:background var(--ep-dur-sm) var(--ep-ease-io),border-color var(--ep-dur-sm) var(--ep-ease-io),color var(--ep-dur-sm) var(--ep-ease-io),transform var(--ep-dur-sm) var(--ep-ease-out);
+}
+.ep-stage-done .ep-stage-node{background:var(--ep-ok);border-color:var(--ep-ok);color:#fff}
+.ep-stage-running .ep-stage-node{background:var(--ep-accent);border-color:var(--ep-accent);color:#fff;box-shadow:0 0 0 4px color-mix(in srgb,var(--ep-accent) 12%,transparent)}
+.ep-stage-failed .ep-stage-node,.ep-stage-error .ep-stage-node{background:var(--ep-err);border-color:var(--ep-err);color:#fff}
+.ep-stage-interrupted .ep-stage-node,.ep-stage-degraded .ep-stage-node{background:var(--ep-warn);border-color:var(--ep-warn);color:#fff}
+.ep-stage-skipped .ep-stage-node{border-style:dashed;color:var(--ep-fg-3);background:transparent}
+.ep-stage-off{opacity:.55}
+.ep-stage-pulse{width:7px;height:7px;border-radius:999px;background:#fff;animation:ep-pulse 1.8s var(--ep-ease-io) infinite}
+.ep-stage-dash{font-size:11px;line-height:1}
+.ep-stage-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
+.ep-stage-title{font-size:12px;font-weight:620;color:var(--ep-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ep-stage-meta{font-size:10.5px;color:var(--ep-fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;gap:2px;min-width:0}
+.ep-stage-meta span{overflow:hidden;text-overflow:ellipsis}
+.ep-stage-state{font-weight:600}
+.ep-stage-failover{color:var(--ep-warn)}
+.ep-stages-compact .ep-stage{padding-top:16px}
+.ep-stages-compact .ep-stage-title{font-size:11.5px}
+.ep-stages-compact .ep-stage-meta{font-size:10px}
+.ep-single-stage{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--ep-fg-3);min-width:0}
+.ep-single-stage code{font-family:var(--ep-mono);font-size:10.5px;color:var(--ep-fg-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ── 专家行与预算 ────────────────────────────────────── */
+.ep-expert-list{display:flex;flex-direction:column;border-top:1px solid var(--ep-line)}
+.ep-expert-row{display:flex;align-items:flex-start;gap:8px;padding:10px 0;border-bottom:1px solid var(--ep-line);min-width:0;flex-wrap:wrap}
+.ep-expert-row:last-child{border-bottom:none;padding-bottom:0}
+.ep-expert-row-source{opacity:.9}
+.ep-expert-row-source .ep-expert-route{color:var(--ep-fg-2)}
+.ep-expert-source{display:flex;align-items:center;gap:5px;flex:1 0 100%;padding:1px 0 0 15px;color:var(--ep-fg-3);font-size:10.5px;line-height:1.5;min-width:0}
+.ep-expert-source span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ep-expert-source-link{border:none;background:none;padding:0;color:var(--ep-link);font:inherit;font-weight:550;cursor:pointer;white-space:nowrap}
+.ep-expert-source-link:hover{text-decoration:underline}
+.ep-expert-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:6px}
+.ep-expert-top{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.ep-expert-name{font-size:12px;font-weight:600;color:var(--ep-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34ch}
+.ep-expert-route{font-family:var(--ep-mono);font-size:10.5px;color:var(--ep-fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34ch}
+.ep-expert-done{font-size:10.5px;color:var(--ep-fg-3);margin-left:auto;white-space:nowrap}
+.ep-tool-chip{
+  display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border-radius:999px;
+  background:color-mix(in srgb,var(--ep-accent) 10%,transparent);color:var(--ep-accent);
+  font-family:var(--ep-mono);font-size:10px;white-space:nowrap;max-width:26ch;overflow:hidden;text-overflow:ellipsis;
+  animation:ep-tool-in var(--ep-dur-sm) var(--ep-ease-out) both;
+}
+.ep-tool-idle{background:var(--ep-surface-2);color:var(--ep-fg-3)}
+.ep-tool-dot{width:5px;height:5px;border-radius:999px;background:currentColor;animation:ep-pulse 1.6s var(--ep-ease-io) infinite}
+.ep-expert-meters{display:grid;grid-template-columns:1fr 1fr;gap:12px;min-width:0;max-width:560px}
+.ep-expert-meters-static{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-family:var(--ep-mono);font-size:10.5px;color:var(--ep-fg-3)}
+.ep-expert-lockline{grid-column:1 / -1;display:flex;align-items:center;gap:4px;font-size:10.5px;color:var(--ep-warn)}
+.ep-expert-failover-note{color:var(--ep-warn);font-size:9.5px;white-space:nowrap}
+.ep-tool-chip-locked{color:var(--ep-warn);border-color:color-mix(in srgb,var(--ep-warn) 32%,var(--ep-line));background:color-mix(in srgb,var(--ep-warn) 8%,transparent)}
+.ep-tool-chip-locked .ep-tool-dot{background:var(--ep-warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-warn) 14%,transparent);animation:none}
+.ep-live-note{display:flex;align-items:center;gap:7px;padding:1px 2px;color:var(--ep-fg-3);font-size:10.5px;line-height:1.5}
+.ep-meter{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ep-meter-head{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--ep-fg-3);min-width:0}
+.ep-meter-label{white-space:nowrap}
+.ep-meter-value{margin-left:auto;font-family:var(--ep-mono);font-variant-numeric:tabular-nums;color:var(--ep-fg-2);white-space:nowrap}
+.ep-meter-lock{display:inline-flex;align-items:center;gap:3px;color:var(--ep-warn);font-size:10px;white-space:nowrap}
+.ep-meter-track{position:relative;height:4px;border-radius:999px;background:var(--ep-line);overflow:visible}
+.ep-meter-fill{
+  position:absolute;inset:0;border-radius:999px;background:var(--ep-accent);
+  transform-origin:left center;transition:transform 600ms var(--ep-ease-out),background var(--ep-dur-sm) var(--ep-ease-io);
+  will-change:transform;
+}
+.ep-meter-warn .ep-meter-fill,.ep-meter-locked .ep-meter-fill{background:var(--ep-warn)}
+.ep-meter-muted .ep-meter-fill{background:color-mix(in srgb,var(--ep-fg-3) 72%,transparent)}
+.ep-meter-marker{position:absolute;top:-3px;bottom:-3px;width:1px;background:color-mix(in srgb,var(--ep-fg-3) 55%,transparent);z-index:2}
+.ep-meter-locked .ep-meter-marker{background:color-mix(in srgb,var(--ep-warn) 70%,transparent)}
+
+/* ── 徽章 / 状态点 ───────────────────────────────────── */
+.ep-pill{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:999px;background:var(--ep-surface-2);color:var(--ep-fg-3);font-size:10.5px;line-height:1;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.ep-pill svg{flex:none}
+.ep-pill-accent{background:var(--ep-accent-soft);color:var(--ep-accent)}
+.ep-pill-ok{background:color-mix(in srgb,var(--ep-ok) 14%,transparent);color:var(--ep-ok)}
+.ep-pill-warn{background:color-mix(in srgb,var(--ep-warn) 14%,transparent);color:var(--ep-warn)}
+.ep-pill-error{background:color-mix(in srgb,var(--ep-err) 13%,transparent);color:var(--ep-err)}
+.ep-pill-muted{background:var(--ep-surface-2);color:var(--ep-fg-3)}
+.ep-status-dot{width:7px;height:7px;border-radius:999px;background:var(--ep-fg-3);flex:none;display:inline-block}
+.ep-status-running{background:var(--ep-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-accent) 16%,transparent)}
+.ep-status-locked{background:var(--ep-warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-warn) 16%,transparent)}
+.ep-status-completed,.ep-status-done{background:var(--ep-ok)}
+.ep-status-error,.ep-status-failed{background:var(--ep-err)}
+.ep-status-interrupted,.ep-status-degraded{background:var(--ep-warn)}
+.ep-tone-live,.ep-tone-ok{color:var(--ep-ok)}
+.ep-tone-error{color:var(--ep-err)}
+.ep-tone-warn{color:var(--ep-warn)}
+.ep-tone-muted{color:var(--ep-fg-3)}
+.ep-tone-accent{color:var(--ep-accent)}
+
+/* ── 裁决 ────────────────────────────────────────────── */
+.ep-verdict{margin-top:2px;padding-left:12px;border-left:2px solid color-mix(in srgb,var(--ep-accent) 55%,transparent)}
+.ep-verdict-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ep-verdict-label{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:600;color:var(--ep-fg-3);letter-spacing:.02em}
+.ep-verdict-actions{display:flex;align-items:center;gap:2px;flex-wrap:wrap}
+.ep-verdict-text{margin:6px 0 0;font-size:12.5px;color:var(--ep-fg-2);line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.ep-verdict-preview{max-height:none}
+.ep-verdict-more{display:inline-flex;align-items:center;gap:3px;border:none;background:none;padding:2px 0;margin:2px 0 0;color:var(--ep-link);font-size:11px;font-weight:500;cursor:pointer}
+.ep-verdict-more svg{transition:transform var(--ep-dur-sm) var(--ep-ease-out)}
+.ep-verdict-more:hover svg{transform:translateY(1px)}
+.ep-verdict-warn{display:flex;align-items:flex-start;gap:5px;margin:8px 0 0;font-size:11px;color:var(--ep-warn);line-height:1.5}
+.ep-verdict-warn-live{margin-top:0}
+.ep-verdict-empty{display:flex;align-items:center;gap:6px;padding:10px 0;color:var(--ep-fg-3);font-size:11.5px}
+.ep-run-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-height:28px}
+.ep-run-actions-spacer{flex:1;min-width:0}
+
+
+/* ── Markdown 正文 ───────────────────────────────────── */
+.ep-md{min-width:0;color:var(--ep-fg-2);font-size:12.5px;line-height:1.65;overflow-wrap:anywhere}
+.ep-md h2,.ep-md h3,.ep-md h4{margin:12px 0 4px;color:var(--ep-fg);font-weight:650;line-height:1.4;letter-spacing:-.01em}
+.ep-md h2{font-size:14px}
+.ep-md h3{font-size:13.5px}
+.ep-md h4{font-size:12.5px}
+.ep-md h2:first-child,.ep-md h3:first-child,.ep-md h4:first-child{margin-top:0}
+.ep-md p{margin:5px 0;white-space:pre-wrap}
+.ep-md ul,.ep-md ol{margin:5px 0;padding-left:18px}
+.ep-md li{margin:2px 0}
+.ep-md strong{color:var(--ep-fg);font-weight:600}
+.ep-md code{font-family:var(--ep-mono);font-size:11px;background:var(--ep-surface-2);border-radius:4px;padding:1px 4px;color:var(--ep-fg)}
+.ep-md pre{margin:7px 0;padding:10px;background:var(--ep-base);border:1px solid var(--ep-line);border-radius:8px;overflow:auto;font-size:11px;line-height:1.55}
+.ep-md pre code{background:none;padding:0;font-size:inherit;color:var(--ep-fg-2)}
+.ep-md hr{border:none;border-top:1px solid var(--ep-line);margin:10px 0}
+.ep-md-table-wrap{max-width:100%;overflow-x:auto;margin:6px 0;border:1px solid var(--ep-line);border-radius:8px;scrollbar-gutter:stable}
+.ep-md table{width:100%;min-width:520px;border-collapse:collapse;font-size:11px}
+.ep-md th,.ep-md td{padding:5px 7px;text-align:left;vertical-align:top;border-bottom:1px solid var(--ep-line)}
+.ep-md tr:last-child td{border-bottom:none}
+.ep-md th{color:var(--ep-fg-3);font-weight:600;white-space:nowrap;background:var(--ep-surface-2)}
+.ep-md td{color:var(--ep-fg-2)}
+
+/* ── 折叠 / 详情 ─────────────────────────────────────── */
+.ep-collapse{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows var(--ep-dur-md) var(--ep-ease-out),opacity var(--ep-dur-sm) var(--ep-ease-io)}
+.ep-collapse-open{grid-template-rows:1fr;opacity:1}
+.ep-collapse-inner{overflow:hidden;min-height:0;visibility:hidden;transition:visibility 0s linear var(--ep-dur-md)}
+.ep-collapse-open .ep-collapse-inner{visibility:visible;transition-delay:0s}
+.ep-detail{display:flex;flex-direction:column;gap:10px;padding-top:10px;border-top:1px dashed var(--ep-line);min-width:0}
+.ep-detail-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ep-detail-meta{font-size:10.5px;color:var(--ep-fg-3);font-family:var(--ep-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ep-detail-body{display:flex;flex-direction:column;gap:8px;min-width:0;padding:2px}
+.ep-detail-foot{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding-top:8px;border-top:1px dashed var(--ep-line)}
+.ep-detail-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.ep-detail-empty{margin:0;color:var(--ep-fg-3);font-size:11.5px}
+.ep-detail-error{display:flex;align-items:center;gap:6px;color:var(--ep-err);font-size:11.5px;flex-wrap:wrap}
+.ep-trail-targets,.ep-followup-targets{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.ep-target-chip{
+  border:1px solid var(--ep-line);background:transparent;color:var(--ep-fg-3);
+  height:24px;padding:0 8px;border-radius:999px;font-size:10.5px;cursor:pointer;
+  max-width:26ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  transition:background var(--ep-dur-xs) var(--ep-ease-io),color var(--ep-dur-xs) var(--ep-ease-io),border-color var(--ep-dur-xs) var(--ep-ease-io);
+}
+.ep-target-chip-on{background:var(--ep-accent-soft);border-color:transparent;color:var(--ep-accent);font-weight:600}
+.ep-trail{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ep-trail-verdict{padding-left:10px;border-left:2px solid var(--ep-line-strong)}
+.ep-file-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:10.5px;color:var(--ep-fg-3)}
+.ep-file-chips code{font-family:var(--ep-mono);font-size:10px;background:var(--ep-surface-2);border-radius:5px;padding:2px 5px;color:var(--ep-fg-2);max-width:24ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ep-timeline{display:flex;flex-direction:column;gap:1px;max-height:320px;overflow:auto;border-top:1px solid var(--ep-line);padding-top:4px;scrollbar-gutter:stable}
+.ep-timeline-item{display:grid;grid-template-columns:42px 92px minmax(0,1fr);gap:8px;align-items:baseline;padding:5px 4px;border-radius:6px;font-size:10.5px;min-width:0;transition:background var(--ep-dur-xs)}
+.ep-timeline-step{font-family:var(--ep-mono);color:var(--ep-fg-3);font-variant-numeric:tabular-nums}
+.ep-timeline-tool{font-family:var(--ep-mono);color:var(--ep-fg-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ep-timeline-sum{color:var(--ep-fg-3);overflow-wrap:anywhere;min-width:0}
+.ep-packet-text{max-height:360px;overflow:auto;font-family:var(--ep-mono);font-size:11px;background:var(--ep-base);border:1px solid var(--ep-line);border-radius:8px;padding:10px;scrollbar-gutter:stable}
+
+/* ── 追问 ────────────────────────────────────────────── */
+.ep-followup{display:flex;flex-direction:column;gap:8px;margin-top:2px;padding:10px;border:1px solid var(--ep-line);border-radius:10px;background:var(--ep-base)}
+.ep-followup-row{display:flex;align-items:flex-end;gap:6px;flex-wrap:wrap}
+.ep-followup-input{min-height:44px;flex:1;min-width:180px;background:var(--ep-surface)}
+.ep-followup-error{display:flex;align-items:center;gap:5px;margin:0;font-size:10.5px;color:var(--ep-err)}
+
+/* ── 冷启动 ──────────────────────────────────────────── */
+.ep-empty-roster{
+  display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;
+  max-width:660px;margin:8px auto;padding:34px 28px 28px;border-radius:18px;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--ep-accent) 7%,var(--ep-surface)),var(--ep-surface));
+  border:1px solid color-mix(in srgb,var(--ep-accent) 18%,var(--ep-line));
+  box-shadow:0 1px 2px rgba(0,0,0,.04);
+}
+.ep-empty-mark{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;color:#fff;background:linear-gradient(145deg,#6d7cff,#4f5ff0 55%,#3d4bd6);box-shadow:0 10px 28px color-mix(in srgb,#5b6cff 30%,transparent),inset 0 1px 0 rgba(255,255,255,.24)}
+.ep-empty-title{margin:6px 0 0;text-wrap:balance;font-size:18px;font-weight:650;letter-spacing:-.02em;line-height:1.35}
+.ep-empty-text{margin:0;max-width:52ch;text-wrap:balance;word-break:keep-all;overflow-wrap:break-word;color:var(--ep-fg-3);font-size:12.5px;line-height:1.6}
+.ep-nowrap{white-space:nowrap}
+.ep-cold-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%;margin:16px 0 4px;text-align:left}
+.ep-cold-step{display:flex;align-items:flex-start;gap:8px;padding:10px;border-radius:10px;background:color-mix(in srgb,var(--ep-surface) 60%,transparent);border:1px solid var(--ep-line);min-width:0}
+.ep-cold-step-active{border-color:color-mix(in srgb,var(--ep-accent) 18%,var(--ep-line));background:color-mix(in srgb,var(--ep-accent-soft) 55%,transparent)}
+.ep-cold-index{width:20px;height:20px;border-radius:999px;flex:none;display:grid;place-items:center;font-size:10px;font-weight:650;background:var(--ep-surface-2);color:var(--ep-fg-3)}
+.ep-cold-step-active .ep-cold-index{background:var(--ep-accent);color:#fff}
+.ep-cold-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
+.ep-cold-copy strong{font-size:11.5px;font-weight:620;color:var(--ep-fg)}
+.ep-cold-copy span{font-size:10.5px;color:var(--ep-fg-3);line-height:1.45}
+.ep-empty-actions{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;margin-top:10px;width:100%}
+.ep-empty-hint{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--ep-fg-3)}
+.ep-empty-hint-warn{color:var(--ep-warn)}
+.ep-empty-trust{display:inline-flex;align-items:center;gap:4px;margin:6px 0 0;font-size:10.5px;color:var(--ep-fg-3)}
+.ep-catalog-empty{display:flex;align-items:flex-start;gap:9px;width:100%;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--ep-warn) 7%,transparent);border:1px solid color-mix(in srgb,var(--ep-warn) 24%,transparent);color:var(--ep-warn);text-align:left}
+.ep-catalog-empty-compact{margin-top:8px}
+.ep-catalog-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1;color:var(--ep-fg-2)}
+.ep-catalog-copy strong{font-size:11.5px;font-weight:600;color:var(--ep-warn)}
+.ep-catalog-copy span{font-size:10.5px;line-height:1.5;color:var(--ep-fg-3)}
+
+/* ── 历史空态 / 统计 / 筛选 ──────────────────────────── */
+.ep-empty-history{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:28px 16px;border-radius:14px;border:1px dashed var(--ep-line);background:color-mix(in srgb,var(--ep-surface) 45%,transparent)}
+.ep-empty-history-icon{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;color:var(--ep-fg-3);background:var(--ep-surface-2)}
+.ep-empty-history-icon-error{color:var(--ep-err);background:color-mix(in srgb,var(--ep-err) 10%,transparent)}
+.ep-empty-history h3{margin:2px 0 0;font-size:13px;font-weight:620}
+.ep-empty-history p{margin:0;max-width:48ch;color:var(--ep-fg-3);font-size:11.5px;line-height:1.55}
+.ep-empty-history-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:6px}
+.ep-run-stats{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--ep-fg-2);min-width:0;padding:2px 0}
+.ep-run-stats-label{font-weight:600;color:var(--ep-fg-2)}
+.ep-stat-inline{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.ep-stat-inline+.ep-stat-inline::before{content:'·';color:var(--ep-line-strong);margin-right:3px}
+.ep-stat-inline .ep-num{font-family:var(--ep-mono);font-variant-numeric:tabular-nums;color:var(--ep-fg-2)}
+.ep-stat-warn{color:var(--ep-warn)}
+.ep-stat-warn .ep-num{color:var(--ep-warn)}
+.ep-history-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ep-history-hint{font-size:10.5px;color:var(--ep-fg-3)}
+.ep-filter{display:inline-flex;align-items:center;gap:14px}
+.ep-filter-btn{position:relative;border:none;background:none;padding:0 0 4px;cursor:pointer;color:var(--ep-fg-3);font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px;transition:color var(--ep-dur-xs)}
+.ep-filter-btn::after{content:'';position:absolute;left:0;right:0;bottom:0;height:1.5px;border-radius:999px;background:var(--ep-accent);transform:scaleX(0);transform-origin:left;transition:transform var(--ep-dur-sm) var(--ep-ease-out)}
+.ep-filter-btn-active{color:var(--ep-fg)}
+.ep-filter-btn-active::after{transform:scaleX(1)}
+.ep-filter-count{font-family:var(--ep-mono);font-size:10px;color:var(--ep-fg-3);background:var(--ep-surface-2);border-radius:999px;padding:1px 5px;line-height:1.4}
+.ep-filter-btn-active .ep-filter-count{color:var(--ep-accent);background:var(--ep-accent-soft)}
+
+/* ── 设置 ────────────────────────────────────────────── */
+.ep-settings{display:flex;flex-direction:column;gap:14px;max-width:900px;margin:0 auto;width:100%;min-width:0}
+.ep-settings-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ep-settings-head h2{margin:0;font-size:17px;font-weight:650;letter-spacing:-.02em}
+.ep-settings-head p{margin:3px 0 0;color:var(--ep-fg-3);font-size:11.5px}
+.ep-settings-section{display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:14px;background:var(--ep-surface);border:1px solid var(--ep-line);scroll-margin-top:16px;min-width:0}
+.ep-section-head{display:flex;align-items:flex-start;gap:9px;min-width:0}
+.ep-section-index{width:24px;height:24px;border-radius:999px;flex:none;display:grid;place-items:center;background:var(--ep-accent-soft);color:var(--ep-accent);font-size:11px;font-weight:650}
+.ep-section-copy{min-width:0;flex:1}
+.ep-section-copy h3{margin:0;font-size:13.5px;font-weight:620;letter-spacing:-.01em;line-height:1.4}
+.ep-section-copy p{margin:2px 0 0;color:var(--ep-fg-3);font-size:11px;line-height:1.5;max-width:64ch}
+.ep-section-meta{flex:none;font-size:10.5px;color:var(--ep-fg-3);font-family:var(--ep-mono);background:var(--ep-surface-2);border-radius:999px;padding:2px 7px;white-space:nowrap}
+.ep-pipe{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:2px 0 4px}
+.ep-pipe-item{display:flex;align-items:flex-start;gap:8px;padding:10px;border:1px solid var(--ep-line);border-radius:10px;background:var(--ep-surface);color:var(--ep-fg-2);text-align:left;cursor:pointer;min-width:0;transition:background var(--ep-dur-sm) var(--ep-ease-io),border-color var(--ep-dur-sm) var(--ep-ease-io)}
+.ep-pipe-item-off{opacity:.55}
+.ep-pipe-index{width:20px;height:20px;border-radius:999px;flex:none;display:grid;place-items:center;background:var(--ep-accent-soft);color:var(--ep-accent);font-size:10px;font-weight:650}
+.ep-pipe-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
+.ep-pipe-copy strong{font-size:11.5px;font-weight:620;color:var(--ep-fg)}
+.ep-pipe-copy span{font-size:10.5px;color:var(--ep-fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.ep-roster{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ep-roster-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ep-roster-count{font-size:11px;color:var(--ep-fg-2);font-weight:600}
+.ep-search{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 8px;border:1px solid var(--ep-line);border-radius:8px;background:var(--ep-base);color:var(--ep-fg-3);min-width:190px;max-width:100%}
+.ep-search input{flex:1;min-width:0;border:none;background:transparent;color:var(--ep-fg);font-size:11.5px;outline:none}
+.ep-search input::placeholder{color:var(--ep-fg-3)}
+.ep-roster-groups{display:flex;flex-direction:column;gap:8px;max-height:520px;overflow:auto;scrollbar-gutter:stable;padding-right:2px;scrollbar-width:thin}
+.ep-roster-group{display:flex;flex-direction:column;gap:1px}
+.ep-roster-provider{font-size:10px;font-weight:600;color:var(--ep-fg-3);letter-spacing:.04em;text-transform:uppercase;padding:4px 8px 2px}
+.ep-roster-row{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;min-height:44px;padding:7px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ep-fg);text-align:left;cursor:pointer;transition:background var(--ep-dur-xs) var(--ep-ease-io),border-color var(--ep-dur-xs) var(--ep-ease-io)}
+.ep-roster-row-on{background:var(--ep-accent-soft);border-color:color-mix(in srgb,var(--ep-accent) 22%,transparent)}
+.ep-roster-row-disabled{cursor:not-allowed;opacity:.72}
+.ep-roster-check{width:16px;height:16px;border-radius:5px;border:1px solid var(--ep-line-strong);display:grid;place-items:center;color:#fff;transition:background var(--ep-dur-xs),border-color var(--ep-dur-xs),transform var(--ep-dur-xs)}
+.ep-roster-row-on .ep-roster-check{background:var(--ep-accent);border-color:var(--ep-accent)}
+.ep-roster-copy{display:flex;flex-direction:column;gap:0;min-width:0}
+.ep-roster-name{font-size:12px;color:var(--ep-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ep-roster-route{font-family:var(--ep-mono);font-size:10px;color:var(--ep-fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ep-roster-order{font-family:var(--ep-mono);font-size:10px;color:var(--ep-accent);font-weight:600}
+.ep-roster-lock{font-size:9.5px;color:var(--ep-fg-3);white-space:nowrap}
+.ep-roster-note{margin:0;font-size:10.5px;color:var(--ep-fg-3);line-height:1.5}
+.ep-roster-empty{padding:14px;text-align:center;color:var(--ep-fg-3);font-size:11.5px}
+.ep-role{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--ep-line);border-radius:10px;background:color-mix(in srgb,var(--ep-base) 46%,transparent);min-width:0}
+.ep-role-disabled{opacity:.55}
+.ep-role-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.ep-role-icon{width:28px;height:28px;border-radius:9px;flex:none;display:grid;place-items:center;background:var(--ep-accent-soft);color:var(--ep-accent)}
+.ep-role-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
+.ep-role-title{font-size:12px;font-weight:620;color:var(--ep-fg)}
+.ep-role-desc{font-size:10.5px;color:var(--ep-fg-3);line-height:1.45}
+.ep-role-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ep-role-select{flex:1;min-width:200px}
+.ep-role-effort{width:132px;flex:none}
+.ep-role-hint{margin:0;font-size:10.5px;color:var(--ep-fg-3);line-height:1.5}
+.ep-select-wrap{position:relative;display:flex;align-items:center;min-width:0}
+.ep-select{appearance:none;-webkit-appearance:none;width:100%;height:34px;padding:0 30px 0 10px;border:1px solid var(--ep-line);border-radius:8px;background:var(--ep-base);color:var(--ep-fg);font-size:12px;cursor:pointer;transition:border-color var(--ep-dur-sm),box-shadow var(--ep-dur-sm)}
+.ep-select:focus{outline:none;border-color:color-mix(in srgb,var(--ep-accent) 60%,var(--ep-line));box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-accent) 13%,transparent)}
+.ep-select-sm{height:30px;font-size:11px}
+.ep-select-chevron{position:absolute;right:9px;color:var(--ep-fg-3);pointer-events:none}
+.ep-budget{display:grid;grid-template-columns:1fr 1fr;gap:18px;min-width:0}
+.ep-budget-item{display:flex;flex-direction:column;gap:7px;min-width:0}
+.ep-budget-title{font-size:11px;font-weight:600;color:var(--ep-fg-2)}
+.ep-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.ep-chip{border:1px solid var(--ep-line);background:transparent;color:var(--ep-fg-3);height:26px;padding:0 9px;border-radius:999px;font-size:10.5px;cursor:pointer;white-space:nowrap;transition:background var(--ep-dur-xs),color var(--ep-dur-xs),border-color var(--ep-dur-xs)}
+.ep-chip-on{background:var(--ep-accent-soft);border-color:transparent;color:var(--ep-accent);font-weight:600}
+.ep-budget-preview{margin-top:2px}
+.ep-budget-bar{position:relative;height:6px;border-radius:999px;background:var(--ep-line);margin:8px 0 6px}
+.ep-budget-marker{position:absolute;top:-3px;bottom:-3px;width:1px;background:color-mix(in srgb,var(--ep-fg-3) 58%,transparent)}
+.ep-budget-marker-lock{background:color-mix(in srgb,var(--ep-warn) 75%,transparent)}
+.ep-budget-legend{display:flex;align-items:center;justify-content:space-between;gap:6px;font-family:var(--ep-mono);font-size:9.5px;color:var(--ep-fg-3)}
+.ep-budget-legend-nudge{color:var(--ep-accent)}
+.ep-budget-legend-lock{color:var(--ep-warn)}
+.ep-budget-hint{margin:0;font-size:10.5px;color:var(--ep-fg-3);line-height:1.5}
+.ep-inline-note{display:flex;align-items:flex-start;gap:5px;margin:0;font-size:10.5px;color:var(--ep-fg-3);line-height:1.5}
+.ep-settings-foot{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--ep-fg-3);padding:2px 0 8px}
+.ep-save-pill{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border-radius:999px;border:1px solid var(--ep-line);font-size:10.5px;white-space:nowrap;color:var(--ep-fg-3);background:transparent;transition:color var(--ep-dur-sm),background var(--ep-dur-sm),border-color var(--ep-dur-sm)}
+.ep-save-ok{color:var(--ep-ok);border-color:color-mix(in srgb,var(--ep-ok) 26%,transparent);background:color-mix(in srgb,var(--ep-ok) 7%,transparent)}
+.ep-save-saving{color:var(--ep-accent);border-color:color-mix(in srgb,var(--ep-accent) 26%,transparent);background:var(--ep-accent-soft)}
+.ep-save-error{color:var(--ep-err);border-color:color-mix(in srgb,var(--ep-err) 28%,transparent);background:color-mix(in srgb,var(--ep-err) 7%,transparent)}
+.ep-save-retry{border:none;background:none;color:inherit;text-decoration:underline;cursor:pointer;font:inherit;padding:0}
+
+/* ── 开关 ────────────────────────────────────────────── */
+.ep-switch-row{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.ep-switch-row-disabled{opacity:.55}
+.ep-switch{position:relative;width:36px;height:22px;border-radius:999px;border:1px solid var(--ep-line-strong);background:var(--ep-line);flex:none;cursor:pointer;padding:0;transition:background var(--ep-dur-sm) var(--ep-ease-io),border-color var(--ep-dur-sm) var(--ep-ease-io)}
+.ep-switch-thumb{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:999px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.22);transition:transform var(--ep-dur-sm) var(--ep-ease-out)}
+.ep-switch-on{background:var(--ep-accent);border-color:var(--ep-accent)}
+.ep-switch-on .ep-switch-thumb{transform:translateX(14px)}
+.ep-switch-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
+.ep-switch-label{font-size:12px;color:var(--ep-fg);font-weight:500;line-height:1.5}
+.ep-switch-desc{font-size:10.5px;color:var(--ep-fg-3);line-height:1.45}
 
 /* ── 按钮 ────────────────────────────────────────────── */
-.ep-action-btn,.ep-pill-btn,.ep-stop-btn,.ep-open-btn,.ep-ask-btn,.ep-toggle-btn,.ep-link-btn,.ep-stop-btn-lg{
-  box-sizing:border-box;font-family:inherit;font-size:12.5px;cursor:pointer;
-  border-radius:6px;border:1px solid var(--ep-line);
-  background:transparent;color:var(--ep-fg-2);
-  padding:6px 12px;line-height:1.4;
-  transition:background .15s,border-color .15s,color .15s,opacity .15s;
+.ep-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  height:30px;padding:0 11px;border-radius:8px;border:1px solid var(--ep-line);
+  background:transparent;color:var(--ep-fg-2);font-size:12px;font-weight:500;line-height:1;
+  cursor:pointer;white-space:nowrap;user-select:none;
+  transition:background var(--ep-dur-xs) var(--ep-ease-io),border-color var(--ep-dur-xs) var(--ep-ease-io),color var(--ep-dur-xs) var(--ep-ease-io),transform var(--ep-dur-xs) var(--ep-ease-out),opacity var(--ep-dur-xs);
 }
-.ep-action-btn:hover,.ep-pill-btn:hover,.ep-stop-btn:hover,.ep-open-btn:hover,.ep-ask-btn:hover,.ep-toggle-btn:hover,.ep-stop-btn-lg:hover{
-  background:var(--ep-surface);color:var(--ep-fg);border-color:var(--ep-line);
+.ep-btn:active:not(:disabled){transform:scale(.97)}
+.ep-btn:disabled{opacity:.42;cursor:not-allowed}
+.ep-btn svg{flex:none}
+.ep-btn-label{white-space:nowrap}
+.ep-btn-primary{background:var(--ep-accent);border-color:var(--ep-accent);color:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.ep-btn-secondary{background:var(--ep-surface-2);border-color:transparent;color:var(--ep-fg-2)}
+.ep-btn-ghost{background:transparent;border-color:transparent;color:var(--ep-fg-2)}
+.ep-btn-danger{background:transparent;border-color:color-mix(in srgb,var(--ep-err) 38%,transparent);color:var(--ep-err)}
+.ep-btn-sm{height:26px;padding:0 9px;font-size:11px;border-radius:7px}
+.ep-btn-md{height:30px}
+.ep-btn-lg{height:38px;padding:0 16px;font-size:13px;border-radius:9px}
+.ep-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:7px;background:transparent;color:var(--ep-fg-3);cursor:pointer;flex:none;transition:background var(--ep-dur-xs),color var(--ep-dur-xs),transform var(--ep-dur-xs)}
+.ep-icon-btn:active:not(:disabled){transform:scale(.94)}
+.ep-icon-btn:disabled{opacity:.4;cursor:not-allowed}
+.ep-confirm-wrap{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;min-height:30px;animation:ep-rise-in var(--ep-dur-sm) var(--ep-ease-out) both}
+.ep-confirm-copy{font-size:10.5px;color:var(--ep-fg-3);max-width:280px;line-height:1.45}
+
+/* ── 加载 / 提示 / 骨架 ──────────────────────────────── */
+.ep-spin{display:inline-block;border:1.6px solid currentColor;border-right-color:transparent;border-radius:999px;animation:ep-spin 800ms linear infinite;flex:none}
+.ep-toast{
+  position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:80;
+  display:flex;align-items:center;gap:7px;padding:9px 11px;border-radius:10px;
+  background:var(--ep-surface);border:1px solid var(--ep-line);border-left:3px solid var(--ep-accent);
+  color:var(--ep-fg-2);font-size:12px;box-shadow:0 10px 34px rgba(0,0,0,.22);
+  max-width:min(540px,calc(100vw - 24px));animation:ep-toast-in var(--ep-dur-md) var(--ep-ease-out) both;
 }
-.ep-action-btn:disabled,.ep-pill-btn:disabled{opacity:.45;cursor:not-allowed}
-.ep-action-primary{
-  background:var(--ep-accent);border-color:transparent;color:#fff;font-weight:600;
+.ep-toast-ok{border-left-color:var(--ep-ok)}
+.ep-toast-warn{border-left-color:var(--ep-warn)}
+.ep-toast-error{border-left-color:var(--ep-err)}
+.ep-toast-out{animation:ep-toast-out 160ms var(--ep-ease-exit) both}
+.ep-toast-text{min-width:0;flex:1;line-height:1.45;overflow-wrap:anywhere}
+.ep-skeleton{display:flex;flex-direction:column;gap:8px;padding:4px 0}
+.ep-skeleton-line{display:block;height:10px;border-radius:999px;background:linear-gradient(90deg,var(--ep-line),var(--ep-surface-2),var(--ep-line));background-size:200% 100%;animation:ep-shimmer 1.4s linear infinite}
+.ep-skeleton-line-1{width:100%}
+.ep-skeleton-line-2{width:74%}
+.ep-skeleton-line-3{width:88%}
+.ep-state-center{flex:1;display:grid;place-items:center;min-height:380px;padding:12px 0}
+.ep-boot{display:flex;flex-direction:column;gap:14px;padding:8px 0}
+.ep-num{font-variant-numeric:tabular-nums}
+.ep-rise{animation:ep-rise-in var(--ep-dur-md) var(--ep-ease-out) both}
+.ep-enter{animation:ep-fade-in var(--ep-dur-md) var(--ep-ease-out) both}
+
+/* ── 悬停（仅指针设备）──────────────────────────────── */
+@media (hover:hover){
+  .ep-roster-summary:hover{background:var(--ep-surface);border-color:var(--ep-line-strong);color:var(--ep-fg)}
+  .ep-seg-btn:hover{color:var(--ep-fg-2)}
+  .ep-composer-preset:hover{background:var(--ep-surface-2);color:var(--ep-fg-2)}
+  .ep-btn-primary:hover{background:var(--ep-accent-strong);border-color:var(--ep-accent-strong)}
+  .ep-btn-secondary:hover{background:color-mix(in srgb,var(--ep-surface-2) 74%,var(--ep-fg-3));color:var(--ep-fg)}
+  .ep-btn-ghost:hover{background:var(--ep-surface-2);color:var(--ep-fg-2)}
+  .ep-btn-danger:hover{background:color-mix(in srgb,var(--ep-err) 10%,transparent);color:var(--ep-err)}
+  .ep-icon-btn:hover{background:var(--ep-surface-2);color:var(--ep-fg)}
+  .ep-run:hover{border-color:var(--ep-line-strong)}
+  .ep-roster-row:hover{background:var(--ep-surface-2)}
+  .ep-roster-row-on:hover{background:color-mix(in srgb,var(--ep-accent) 17%,transparent)}
+  .ep-pipe-item:hover{background:var(--ep-surface-2);border-color:var(--ep-line-strong)}
+  .ep-chip:hover{color:var(--ep-fg-2);border-color:var(--ep-line-strong)}
+  .ep-chip-on:hover{color:var(--ep-accent);border-color:transparent}
+  .ep-target-chip:hover{color:var(--ep-fg-2);border-color:var(--ep-line-strong)}
+  .ep-timeline-item:hover{background:var(--ep-surface-2)}
+  .ep-filter-btn:hover{color:var(--ep-fg-2)}
+  .ep-select:hover{border-color:var(--ep-line-strong)}
 }
-.ep-action-primary:hover{background:#4f46e5;color:#fff}
-.ep-stop-btn,.ep-stop-btn-lg{border-color:color-mix(in srgb,var(--ep-err) 45%,transparent);color:var(--ep-err)}
-.ep-stop-btn:hover,.ep-stop-btn-lg:hover{background:color-mix(in srgb,var(--ep-err) 12%,transparent);color:var(--ep-err)}
-.ep-stop-btn-lg{padding:8px 16px;font-weight:600}
-.ep-pill-final{color:var(--ep-accent);border-color:color-mix(in srgb,var(--ep-accent) 40%,transparent)}
-.ep-pill-final:hover{background:var(--ep-accent-soft);color:var(--ep-accent)}
-.ep-pill-ok{color:var(--ep-ok);border-color:color-mix(in srgb,var(--ep-ok) 40%,transparent)}
-.ep-link-btn{border:none;background:none;color:var(--ep-accent);padding:0;font-size:12.5px}
-.ep-link-btn:hover{background:none;text-decoration:underline}
-.ep-toggle-btn{border:none;background:none;color:var(--ep-fg-3);padding:0;font-size:12.5px}
-.ep-toggle-btn:hover{background:none;color:var(--ep-fg)}
-.ep-ask-inline{display:inline-flex;gap:6px;align-items:center;margin-top:8px;width:100%}
-.ep-ask-inline .ep-input{flex:1}
 
-/* ── 统计 ────────────────────────────────────────────── */
-.ep-stats{display:flex;gap:32px;flex-wrap:wrap;padding:4px 0}
-.ep-stat{display:flex;flex-direction:column;gap:2px;min-width:0}
-.ep-stat-value{font-size:20px;font-weight:640;font-variant-numeric:tabular-nums;line-height:1.2;letter-spacing:-.02em}
-.ep-stat-value{background:none!important}
-.ep-stat-value.ep-tone-final,.ep-stat-value.ep-tone-consult{color:var(--ep-accent);background:none}
-.ep-stat-value.ep-tone-live{color:var(--ep-ok);background:none}
-.ep-stat-value.ep-tone-review{color:var(--ep-fg);background:none}
-.ep-stat-label{font-size:11px;color:var(--ep-fg-3)}
-.ep-stat-sub{font-size:11px;color:var(--ep-fg-3);font-family:var(--ep-mono)}
-
-/* ── 列表 ────────────────────────────────────────────── */
-.ep-list-wrap{display:flex;flex-direction:column;gap:12px;min-width:0}
-.ep-list{display:flex;flex-direction:column;gap:2px;list-style:none;margin:0;padding:0}
-.ep-row{
-  display:flex;flex-direction:column;gap:8px;
-  padding:12px 0;border-top:1px solid var(--ep-line);
-}
-.ep-row:first-child{border-top:none}
-.ep-row-live{background:color-mix(in srgb,var(--ep-ok) 6%,transparent);border-radius:6px;padding:12px 12px;margin:0 -12px}
-.ep-row-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
-.ep-row-main{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
-.ep-row-metrics{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--ep-fg-3);font-family:var(--ep-mono)}
-.ep-row-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.ep-row-hint{font-size:11px;color:var(--ep-fg-3);line-height:1.5}
-
-/* ── 行内标记 ────────────────────────────────────────── */
-.ep-expert{font-size:12.5px;font-weight:620;color:var(--ep-fg)}
-.ep-route-tag,.ep-child-id,.ep-session-tag,.ep-current-tag,.ep-done-tag,.ep-team-tag,.ep-task-pill,.ep-live-tag,.ep-meta-time,.ep-files-written,.ep-prompt-preview{
-  font-size:11px;font-family:var(--ep-mono);color:var(--ep-fg-3);line-height:1.6;
-}
-.ep-current-tag{color:var(--ep-accent)}
-.ep-done-tag{color:var(--ep-ok)}
-.ep-live-tag{color:var(--ep-ok)}
-.ep-prompt-preview{color:var(--ep-fg-2);font-family:inherit;font-size:12.5px}
-.ep-files-written{color:var(--ep-fg-2)}
-.ep-metric-pill{font-size:11px;font-family:var(--ep-mono);color:var(--ep-fg-3)}
-
-/* 状态点 */
-.ep-dot{width:6px;height:6px;border-radius:999px;background:var(--ep-fg-3);flex:none;display:inline-block}
-.ep-dot-live{background:var(--ep-ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-ok) 18%,transparent)}
-.ep-dot-done{background:var(--ep-fg-3)}
-
-/* 徽章 */
-.ep-badge,.ep-chip{
-  display:inline-flex;align-items:center;gap:4px;
-  font-size:11px;font-weight:500;line-height:1.7;
-  padding:2px 8px;border-radius:999px;
-  background:var(--ep-surface-2);color:var(--ep-fg-2);
-}
-.ep-badge.ep-tone-final,.ep-badge.ep-tone-consult,.ep-chip.ep-tone-final,.ep-chip.ep-tone-consult{background:var(--ep-accent-soft);color:var(--ep-accent)}
-.ep-badge.ep-tone-review,.ep-chip.ep-tone-review{background:var(--ep-surface-2);color:var(--ep-fg-2)}
-.ep-badge.ep-tone-live,.ep-chip.ep-tone-live{background:color-mix(in srgb,var(--ep-ok) 14%,transparent);color:var(--ep-ok)}
-.ep-badge.ep-tone-takeover,.ep-badge.ep-tone-ok,.ep-chip.ep-tone-takeover,.ep-chip.ep-tone-ok{background:color-mix(in srgb,var(--ep-ok) 14%,transparent);color:var(--ep-ok)}
-.ep-chip-btn{cursor:pointer;border:none;font-family:inherit}
-.ep-chip-final{background:var(--ep-accent-soft);color:var(--ep-accent)}
-.ep-chip-ok{background:color-mix(in srgb,var(--ep-ok) 14%,transparent);color:var(--ep-ok)}
-.ep-chip-live{background:color-mix(in srgb,var(--ep-ok) 14%,transparent);color:var(--ep-ok)}
-
-/* ── 结论 / 时间线（去掉嵌套边框，靠左侧竖线）────────── */
-.ep-verdict-box{margin-top:2px;padding-left:12px;border-left:2px solid var(--ep-accent)}
-.ep-verdict-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.ep-verdict-label{font-size:11px;font-weight:600;color:var(--ep-fg-3);letter-spacing:.02em}
-.ep-verdict-text{margin:6px 0 0;font-size:12.5px;color:var(--ep-fg-2);line-height:1.65;white-space:pre-wrap;word-break:break-word}
-.ep-verdict-expanded{max-height:none}
-.ep-timeline-box{margin-top:8px;padding-left:12px;border-left:1px solid var(--ep-line)}
-.ep-timeline-list{display:flex;flex-direction:column;gap:6px;list-style:none;margin:0;padding:0}
-.ep-timeline-item{display:flex;gap:8px;font-size:11px;color:var(--ep-fg-3);min-width:0}
-.ep-tl-step{font-family:var(--ep-mono);color:var(--ep-fg-3);flex:none}
-.ep-tl-tool{font-family:var(--ep-mono);color:var(--ep-fg-2);flex:none}
-.ep-tl-sum{color:var(--ep-fg-3);min-width:0;overflow-wrap:anywhere}
-
-/* ── 横幅 ────────────────────────────────────────────── */
-.ep-live-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
-  padding:8px 12px;border-radius:6px;background:color-mix(in srgb,var(--ep-ok) 8%,transparent)}
-.ep-live-banner-info{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ep-ok);min-width:0}
-.ep-live-banner-sub{font-size:11px;color:var(--ep-fg-3);margin-top:2px}
-  padding:8px 12px;border-radius:6px;background:color-mix(in srgb,var(--ep-warn) 8%,transparent)}
-.ep-status-banner{padding:8px 12px;border-radius:6px;background:var(--ep-surface);font-size:12.5px;color:var(--ep-fg-2)}
-
-/* ── 范围 / 空态 ─────────────────────────────────────── */
-.ep-scope-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.ep-scope-hint{font-size:11px;color:var(--ep-fg-3)}
-.ep-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:32px 16px;text-align:center}
-.ep-empty-icon{font-size:20px;opacity:.5}
-.ep-empty-title{font-size:12.5px;font-weight:600;color:var(--ep-fg-2)}
-.ep-empty-text{font-size:12.5px;color:var(--ep-fg-3);max-width:44ch;line-height:1.6}
-
-/* ── 设置表单 ────────────────────────────────────────── */
-.ep-settings-wrap{display:flex;flex-direction:column;gap:32px}
-.ep-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px 24px}
-.ep-form-item{display:flex;flex-direction:column;gap:6px;min-width:0}
-.ep-form-label{font-size:11px;color:var(--ep-fg-3);font-weight:500}
-.ep-form-control-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.ep-form-control-row .ep-select{flex:1;min-width:160px}
-.ep-switch-row{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ep-fg-2);cursor:pointer}
-.ep-switch-row input[type="checkbox"]{accent-color:var(--ep-accent);width:14px;height:14px}
-.ep-step-chips{display:flex;gap:6px;flex-wrap:wrap}
-.ep-step-chip{
-  border:1px solid var(--ep-line);background:transparent;color:var(--ep-fg-3);
-  font-family:inherit;font-size:11px;padding:2px 8px;border-radius:999px;cursor:pointer;
-  transition:all .15s cubic-bezier(.2,0,.38,.9);
-}
-.ep-step-chip:hover{color:var(--ep-fg-2);border-color:var(--ep-fg-3)}
-.ep-step-chip-on{background:var(--ep-accent-soft);color:var(--ep-accent);border-color:transparent;font-weight:600}
-.ep-budget-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px 24px}
-.ep-budget-box{display:flex;flex-direction:column;gap:6px;min-width:0}
-.ep-budget-title{font-size:11px;color:var(--ep-fg-3);font-weight:500}
-.ep-save-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
-  padding-top:16px;border-top:1px solid var(--ep-line)}
-.ep-save-hint{font-size:11px;color:var(--ep-fg-3)}
-
-/* ── 专家启停名单（一行一专家 + 圆点）────────────────── */
-.ep-roster-grid{display:flex;flex-direction:column;gap:2px}
-.ep-roster-item{
-  display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:6px;cursor:pointer;
-  transition:background .15s cubic-bezier(.2,0,.38,.9);
-}
-.ep-roster-item:hover{background:var(--ep-surface)}
-.ep-roster-item-top{flex:none;min-width:0}
-.ep-roster-check{
-  display:inline-block;white-space:nowrap;flex:none;
-  width:auto;height:auto;font-size:11px;line-height:1.6;
-  color:var(--ep-ok);font-family:var(--ep-mono);
-}
-.ep-roster-item:not(.ep-roster-item-on) .ep-roster-check{color:var(--ep-fg-3)}
-.ep-roster-name{
-  flex:1;min-width:0;font-size:12.5px;color:var(--ep-fg);
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-}
-.ep-roster-item .ep-route-tag{flex:none;white-space:nowrap;max-width:46%}
-.ep-custom-add{display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap}
-.ep-custom-add>.ep-input,.ep-custom-add>.ep-select{flex:1 1 160px;min-width:0}
-.ep-custom-add>.ep-action-btn{flex:none}
-
-/* ── 多轮评审流程可视化 ──────────────────────────────── */
-.ep-pipe-flow{display:flex;align-items:stretch;gap:12px;flex-wrap:wrap}
-.ep-pipe-node{flex:1;min-width:196px;display:flex;align-items:flex-start;gap:8px;min-width:0}
-.ep-pipe-node-off{opacity:.4}
-.ep-pipe-index{
-  flex:none;width:20px;height:20px;border-radius:999px;display:grid;place-items:center;
-  font-size:11px;font-weight:650;background:var(--ep-accent-soft);color:var(--ep-accent);
-}
-.ep-pipe-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
-.ep-pipe-title{font-size:12.5px;font-weight:620;color:var(--ep-fg)}
-.ep-pipe-badge{font-size:11px;color:var(--ep-fg-3);font-family:var(--ep-mono)}
-.ep-pipe-desc{font-size:11px;color:var(--ep-fg-3);line-height:1.55}
-.ep-pipe-off-tag{font-size:11px;color:var(--ep-warn);margin-top:2px}
-.ep-pipe-arrow{align-self:center;color:var(--ep-fg-3);font-size:12.5px;padding:0 2px}
-
-/* ── 杂项 ────────────────────────────────────────────── */
-.ep-takeover-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--ep-fg-3)}
-.ep-takeover-label{color:var(--ep-fg-3)}
-.ep-mode-grid,.ep-mode-card,.ep-mode-card-active,.ep-mode-card-top,.ep-mode-card-title,.ep-mode-card-desc,.ep-mode-check,.ep-mode-uncheck{display:none}
-
-/* ── 浅色主题微调 ────────────────────────────────────── */
+/* ── 浅色主题 ────────────────────────────────────────── */
 body[data-ds-light-theme] .ep-panel{
-  --ep-line:color-mix(in srgb,#000 10%,transparent);
+  --ep-base:#fafafa;
+  --ep-surface:#ffffff;
+  --ep-surface-2:#f4f4f5;
+  --ep-fg:#18181b;
+  --ep-fg-2:#3f3f46;
+  --ep-fg-3:#71717a;
+  --ep-line:color-mix(in srgb,#000 11%,transparent);
+  --ep-line-strong:color-mix(in srgb,#000 20%,transparent);
+  --ep-accent-soft:color-mix(in srgb,#5b6cff 10%,transparent);
 }
-body[data-ds-light-theme] .ep-stat-value,
+body[data-ds-light-theme] .ep-mark,
+body[data-ds-light-theme] .ep-empty-mark{box-shadow:0 8px 22px color-mix(in srgb,#5b6cff 22%,transparent),inset 0 1px 0 rgba(255,255,255,.36)}
+body[data-ds-light-theme] .ep-toast{box-shadow:0 10px 34px rgba(0,0,0,.12)}
+body[data-ds-light-theme] .ep-seg-indicator{box-shadow:0 1px 2px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.8)}
+body[data-ds-light-theme] .ep-run-live{background:linear-gradient(180deg,color-mix(in srgb,#5b6cff 4%,#fff),#fff)}
+body[data-ds-light-theme] .ep-composer{background:linear-gradient(180deg,color-mix(in srgb,#5b6cff 5%,#fff),#fff)}
 
 /* ── 窄屏 ────────────────────────────────────────────── */
-@media (max-width:720px){
-  .ep-panel{padding:16px 12px 32px;gap:16px}
-  .ep-stats{gap:20px}
-  .ep-pipe-flow{flex-direction:column}
-  .ep-pipe-arrow{display:none}
+@media (max-width:760px){
+  .ep-panel{padding:16px 12px 42px;gap:16px}
+  .ep-head{flex-direction:column;align-items:stretch;gap:12px}
+  .ep-head-right{justify-content:space-between;width:100%}
+  .ep-roster-summary{flex:1;min-width:0}
+  .ep-roster-summary-extra{display:none}
+  .ep-brand-copy h1{font-size:18px}
+  .ep-brand-copy p{font-size:11.5px}
+  .ep-composer{padding:12px}
+  .ep-composer-head{flex-direction:column;align-items:flex-start;gap:4px}
+  .ep-composer-preset{padding-left:0}
+  .ep-composer-body{flex-direction:column;align-items:stretch}
+  .ep-composer-actions{justify-content:flex-end}
+  .ep-textarea,.ep-input,.ep-select{font-size:16px}
+  .ep-select{height:38px}
+  .ep-select-sm{font-size:14px;height:34px}
+  .ep-btn{min-height:34px}
+  .ep-btn-sm{min-height:30px}
+  .ep-icon-btn{width:34px;height:34px}
+  .ep-live-strip{align-items:flex-start;flex-wrap:wrap}
+  .ep-live-actions{width:100%;justify-content:flex-end}
+  .ep-run{padding:13px;border-radius:12px}
+  .ep-run-head{flex-direction:column;gap:6px}
+  .ep-run-head-meta{align-items:flex-start;max-width:100%}
+  .ep-run-meta{text-align:left}
+  .ep-run-title{white-space:normal}
+  .ep-run-subtitle{white-space:normal;max-width:100%}
+  .ep-stages{grid-template-columns:1fr;gap:10px}
+  .ep-stage{padding-top:0;padding-left:30px;min-height:34px}
+  .ep-stage::before{top:20px;left:9px;right:auto;bottom:-12px;width:1px;height:auto}
+  .ep-stage:last-child::before{display:none}
+  .ep-stage-node{top:0}
+  .ep-expert-meters{grid-template-columns:1fr;gap:7px}
+  .ep-expert-top{gap:6px}
+  .ep-expert-route{max-width:100%}
+  .ep-expert-done{margin-left:0}
+  .ep-run-actions .ep-btn{flex:1 1 auto}
+  .ep-detail-head{flex-direction:column;align-items:flex-start}
+  .ep-timeline-item{grid-template-columns:40px minmax(0,1fr);row-gap:2px}
+  .ep-timeline-sum{grid-column:1 / -1}
+  .ep-followup-row{flex-direction:column;align-items:stretch}
+  .ep-followup-input{min-width:0}
+  .ep-settings-section{padding:13px}
+  .ep-pipe{grid-template-columns:1fr}
+  .ep-role-controls{flex-direction:column;align-items:stretch}
+  .ep-role-select{min-width:0}
+  .ep-role-effort{width:100%}
+  .ep-budget{grid-template-columns:1fr}
+  .ep-roster-toolbar{flex-direction:column;align-items:stretch}
+  .ep-search{width:100%}
+  .ep-roster-groups{max-height:none}
+  .ep-cold-steps{grid-template-columns:1fr}
+  .ep-empty-roster{padding:24px 16px;border-radius:14px}
+  .ep-empty-actions{flex-direction:column;align-items:stretch}
+  .ep-empty-actions .ep-btn{width:100%}
+  .ep-toast{bottom:12px;width:calc(100vw - 24px)}
+  .ep-run-stats{gap:6px}
+  .ep-history-head{align-items:flex-start;flex-direction:column}
 }
+
+@media (max-width:420px){
+  .ep-brand{gap:8px}
+  .ep-mark{width:30px;height:30px;border-radius:10px}
+  .ep-seg-btn{padding:0 9px}
+  .ep-roster-name{max-width:100%}
+  .ep-section-meta{display:none}
+}
+
+/* ── 减少动态效果 ────────────────────────────────────── */
+@media (prefers-reduced-motion:reduce){
+  .ep-panel *,.ep-panel *::before,.ep-panel *::after{
+    animation-duration:.01ms!important;
+    animation-iteration-count:1!important;
+    transition-duration:.01ms!important;
+    scroll-behavior:auto!important;
+  }
+  .ep-live-dot::after,.ep-tool-dot,.ep-stage-pulse{animation:none!important}
+  .ep-live-dot::after{display:none}
+}
+
+/* ── 关键帧 ──────────────────────────────────────────── */
+@keyframes ep-rise-in{from{opacity:0;transform:translateY(var(--ep-dist-md)) scale(.995)}to{opacity:1;transform:none}}
+@keyframes ep-fade-in{from{opacity:0;transform:translateY(var(--ep-dist-xs))}to{opacity:1;transform:none}}
+@keyframes ep-tool-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+@keyframes ep-pulse{0%{opacity:.45;transform:scale(.92)}50%{opacity:1;transform:scale(1.06)}100%{opacity:.45;transform:scale(.92)}}
+@keyframes ep-spin{to{transform:rotate(360deg)}}
+@keyframes ep-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+@keyframes ep-toast-in{from{opacity:0;transform:translate(-50%,var(--ep-dist-sm)) scale(.985)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
+@keyframes ep-toast-out{from{opacity:1;transform:translate(-50%,0) scale(1)}to{opacity:0;transform:translate(-50%,var(--ep-dist-xs)) scale(.99)}}
 `;
 
     return { inject: ['slots', 'sessions', 'uiWorkspace'], apply };

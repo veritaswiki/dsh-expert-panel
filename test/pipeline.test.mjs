@@ -180,7 +180,7 @@ test("unconfigured roster: tool refuses with a setup hint and spawns nothing", a
       { category: "architecture", problem_summary: "deep coupling", attempted_steps: "tried twice" },
       { agent: rootAgent, signal: new AbortController().signal },
     ),
-    (error) => /设置 → 专家团 → 设置/.test(String(error?.message ?? "")),
+    (error) => /设置 → DSH 专家团 → 设置/.test(String(error?.message ?? "")),
   );
   assert.equal(created.length, 0, "no expert was spawned");
 });
@@ -249,13 +249,18 @@ test("multi-select of panelists keeps the persisted entry shape", async () => {
   ]);
 });
 
-test("clearing a selection (empty string) leaves the stored expert untouched", async () => {
+test("clearing a selection falls back to the first panelist (or unconfigured)", async () => {
   const httpApi = await import(new URL("../http-api.js", import.meta.url).href);
   const kept = { label: "Model A", provider: "p", model: "p/a" };
-  const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [] };
+  const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [kept] };
   httpApi.applySettingsPatch(config, { finalExpert: kept });
   httpApi.applySettingsPatch(config, { finalExpert: { label: "", provider: "", model: "" } });
-  assert.deepEqual(config.finalExpert, kept, "an empty patch never wipes the expert");
+  assert.deepEqual(config.finalExpert, kept, "clearing follows the first panelist");
+
+  const empty = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [] };
+  httpApi.applySettingsPatch(empty, { finalExpert: kept });
+  httpApi.applySettingsPatch(empty, { finalExpert: null });
+  assert.deepEqual(empty.finalExpert, { label: "终裁专家", provider: "", model: "" }, "no roster leaves an explicit unconfigured slot");
 });
 
 test("client reuses the host modelDirectories service and ships no hand-typed route box", () => {
@@ -359,4 +364,253 @@ test("HTTP trust fence allows an admitted request through to dispatch", async ()
   assert.equal(checks, 1);
   assert.equal(status, 404);
   assert.equal(payload.error, "Unknown endpoint: unknown");
+});
+
+/* ---------- 三阶段运行聚合、预算与路由灾备 ---------- */
+
+test("run groups fold child sessions into one three-stage pipeline", async () => {
+  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+  const runs = new Map([
+    [
+      "r1",
+      {
+        runId: "r1",
+        parentId: "s1",
+        tier: "review",
+        status: "running",
+        startedAt: 1000,
+        experts: ["A", "B"],
+        childIds: ["c1", "c2", "c3"],
+      },
+    ],
+  ]);
+  const children = new Map([
+    ["c1", { runId: "r1", childId: "c1", roleTag: "panel", expertLabel: "A", expertRoute: "p/a", status: "running", liveSteps: 8, maxSteps: 30, activeWorkMs: 1000 }],
+    ["c2", { runId: "r1", childId: "c2", roleTag: "panel", expertLabel: "B", expertRoute: "p/b", status: "completed", liveSteps: 12, maxSteps: 30, lastTelemetry: { steps: 12 } }],
+    ["c3", { runId: "r1", childId: "c3", roleTag: "review", expertLabel: "R", expertRoute: "p/r", status: "running", liveSteps: 2, maxSteps: 20 }],
+  ]);
+  const groups = buildRunGroups(runs, children, { maxStepsPerExpert: 30 });
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].status, "running");
+  assert.equal(groups[0].stages[0].state, "running");
+  assert.equal(groups[0].stages[1].state, "running");
+  assert.equal(groups[0].stages[2].state, "pending");
+  assert.equal(groups[0].stages[0].experts.length, 2);
+  assert.equal(groups[0].stages[0].experts[0].budget?.maxSteps, undefined, "budget is exposed on flat runs, not duplicated in groups");
+});
+
+test("run groups mark skipped arbiter and surface failover + locks", async () => {
+  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+  const runs = new Map([
+    ["r2", { runId: "r2", parentId: "s1", tier: "review_no_arbiter", status: "running", startedAt: 2000, experts: ["A"], childIds: ["c1"] }],
+  ]);
+  const children = new Map([
+    [
+      "c1",
+      {
+        runId: "r2",
+        childId: "c1",
+        roleTag: "panel",
+        expertLabel: "A",
+        expertRoute: "p/a",
+        status: "running",
+        liveSteps: 18,
+        maxSteps: 18,
+        timeBudgetLocked: true,
+        failover: { from: "p/dead", to: "p/a", reason: "error", role: "target" },
+      },
+    ],
+  ]);
+  const groups = buildRunGroups(runs, children, { maxStepsPerExpert: 18 });
+  assert.equal(groups[0].stages[2].state, "skipped");
+  assert.equal(groups[0].failoverCount, 1);
+  assert.equal(groups[0].stepLocked, true);
+  assert.equal(groups[0].timeLocked, true);
+  assert.equal(groups[0].stages[0].experts[0].stepLocked, true);
+});
+
+test("settings accept the full 90-step budget and reject out-of-range values", async () => {
+  const httpApi = await import(new URL("../http-api.js", import.meta.url).href);
+  const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [] };
+  httpApi.applySettingsPatch(config, { maxStepsPerExpert: 90 });
+  assert.equal(config.maxStepsPerExpert, 90);
+  httpApi.applySettingsPatch(config, { maxStepsPerExpert: 91 });
+  assert.equal(config.maxStepsPerExpert, 90, "out-of-range value is ignored");
+  httpApi.applySettingsPatch(config, { expertTimeoutSeconds: 59 });
+  assert.equal(config.expertTimeoutSeconds, 1800, "timeout below one minute is ignored");
+});
+
+test("panel summon endpoint calls the registered /expert handler with the live agent", async () => {
+  const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
+  let handler;
+  let seen;
+  const agent = { id: "sess-1" };
+  const ctx = {
+    inject(_deps, mount) {
+      mount({
+        effect: (fn) => fn(),
+        connection: { requestRejection() { return undefined; } },
+        webServer: { register(route) { handler = route.handler; return () => {}; } },
+      });
+    },
+    get(name) {
+      if (name === "agents") return { get: (id) => (id === "sess-1" ? agent : undefined), roots: () => [agent] };
+      return undefined;
+    },
+  };
+  registerExpertPanelHttp(ctx, {
+    config: {},
+    expertChildren: new Map(),
+    manualControllers: new Map(),
+    runs: new Map(),
+    handleCommand: async (invocation) => {
+      seen = invocation;
+      return { kind: "success", text: "已启动" };
+    },
+  });
+  const body = JSON.stringify({ sessionId: "sess-1", command: "帮我看看这个卡点" });
+  let status;
+  let payload;
+  await handler(
+    {
+      url: "/expert-panel/api/summon",
+      method: "POST",
+      headers: {},
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(body);
+      },
+    },
+    { writeHead(code) { status = code; }, end(raw) { payload = JSON.parse(raw); } },
+  );
+  assert.equal(status, 200);
+  assert.equal(payload.ok, true);
+  assert.equal(seen.agent, agent);
+  assert.equal(seen.rawInput, "帮我看看这个卡点");
+});
+
+test("panel summon endpoint reports an offline session instead of faking success", async () => {
+  const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
+  let handler;
+  const ctx = {
+    inject(_deps, mount) {
+      mount({
+        effect: (fn) => fn(),
+        connection: { requestRejection() { return undefined; } },
+        webServer: { register(route) { handler = route.handler; return () => {}; } },
+      });
+    },
+    get() { return { get: () => undefined, roots: () => [] }; },
+  };
+  registerExpertPanelHttp(ctx, {
+    config: {},
+    expertChildren: new Map(),
+    manualControllers: new Map(),
+    runs: new Map(),
+    handleCommand: async () => ({ kind: "success", text: "should not run" }),
+  });
+  const body = JSON.stringify({ sessionId: "gone", command: "hi" });
+  let status;
+  let payload;
+  await handler(
+    {
+      url: "/expert-panel/api/summon",
+      method: "POST",
+      headers: {},
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(body);
+      },
+    },
+    { writeHead(code) { status = code; }, end(raw) { payload = JSON.parse(raw); } },
+  );
+  assert.equal(status, 409);
+  assert.match(payload.error, /当前会话不在线/);
+});
+
+test("run groups keep the pipeline verdict authoritative over child success", async () => {
+  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+  const mk = (runStatus, childStatus) => {
+    const runs = new Map([
+      ["r", { runId: "r", parentId: "s", tier: "review", status: runStatus, startedAt: 1, experts: ["A"], childIds: ["c1"] }],
+    ]);
+    const children = new Map([
+      ["c1", { runId: "r", childId: "c1", roleTag: "panel", expertLabel: "A", expertRoute: "p/a", status: childStatus }],
+    ]);
+    return buildRunGroups(runs, children, { maxStepsPerExpert: 30 })[0];
+  };
+  assert.equal(mk("error", "completed").status, "error", "a failed pipeline is not completed just because a child finished");
+  assert.equal(mk("running", "completed").status, "running", "a pipeline between stages is still running");
+  assert.equal(mk("done", "completed").status, "completed");
+});
+
+test("run groups mark partial stages and recover completed failover chains", async () => {
+  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+  const runs = new Map([
+    ["r", { runId: "r", parentId: "s", tier: "review", status: "done", startedAt: 1, experts: ["A", "B", "C"], childIds: ["a", "b", "c"] }],
+  ]);
+  const children = new Map([
+    ["a", { runId: "r", childId: "a", roleTag: "panel", expertLabel: "A", expertRoute: "p/a", status: "error", failover: { from: "p/a", to: "p/b", reason: "error", at: 1, role: "source" }, failoverHistory: [{ from: "p/a", to: "p/b", reason: "error", at: 1, role: "source" }] }],
+    ["b", { runId: "r", childId: "b", roleTag: "panel", expertLabel: "B", expertRoute: "p/b", status: "error", failover: { from: "p/b", to: "p/c", reason: "error", at: 2, role: "source" }, failoverHistory: [{ from: "p/a", to: "p/b", reason: "error", at: 1, role: "target" }, { from: "p/b", to: "p/c", reason: "error", at: 2, role: "source" }] }],
+    ["c", { runId: "r", childId: "c", roleTag: "panel", expertLabel: "C", expertRoute: "p/c", status: "completed", failover: { from: "p/b", to: "p/c", reason: "error", at: 2, role: "target" }, failoverHistory: [{ from: "p/a", to: "p/b", reason: "error", at: 1, role: "target" }, { from: "p/b", to: "p/c", reason: "error", at: 2, role: "source" }, { from: "p/b", to: "p/c", reason: "error", at: 2, role: "target" }] }],
+  ]);
+  const group = buildRunGroups(runs, children, { maxStepsPerExpert: 30 })[0];
+  assert.equal(group.stages[0].state, "done", "the chain ends at a concluded expert");
+  assert.equal(group.failoverCount, 2, "consecutive failovers are counted as separate events");
+
+  const mixed = new Map([
+    ["a", { runId: "r", childId: "a", roleTag: "panel", expertLabel: "A", expertRoute: "p/a", status: "completed" }],
+    ["b", { runId: "r", childId: "b", roleTag: "panel", expertLabel: "B", expertRoute: "p/b", status: "error" }],
+  ]);
+  const degraded = buildRunGroups(runs, mixed, { maxStepsPerExpert: 30 })[0];
+  assert.equal(degraded.stages[0].state, "degraded", "one unrecovered failure is partial completion, not done");
+});
+
+test("follow-first is persistent across roster changes and survives reload", async () => {
+  const httpApi = await import(new URL("../http-api.js", import.meta.url).href);
+  const a = { label: "A", provider: "p", model: "p/a" };
+  const b = { label: "B", provider: "p", model: "p/b" };
+  const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [a] };
+  httpApi.applySettingsPatch(config, { finalExpert: null, reviewer: null });
+  assert.equal(config.finalAuto, true);
+  assert.equal(config.reviewerAuto, true);
+  assert.deepEqual(config.finalExpert, a);
+  httpApi.applySettingsPatch(config, { panelists: [b] });
+  assert.deepEqual(config.finalExpert, b, "auto follows the new first panelist");
+  assert.deepEqual(config.reviewer, b);
+  httpApi.applySettingsPatch(config, { finalExpert: a, reviewer: a });
+  assert.equal(config.finalAuto, false);
+  httpApi.applySettingsPatch(config, { panelists: [b] });
+  assert.deepEqual(config.finalExpert, a, "an explicit pick does not follow roster changes");
+
+  const file = path.join(process.env.DSH_HOME, "state", "expert-panel-settings.json");
+  try {
+    httpApi.applySettingsPatch(config, { panelists: [a], finalExpert: null, reviewer: null });
+    httpApi.savePersistedSettings(config, {});
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(saved.finalAuto, true);
+    assert.equal(saved.finalExpert, null);
+    assert.equal(saved.reviewerAuto, true);
+    assert.equal(saved.reviewer, null);
+    const fresh = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [a] };
+    httpApi.loadPersistedSettings(fresh);
+    assert.equal(fresh.finalAuto, true);
+    assert.deepEqual(fresh.finalExpert, a, "loading resolves the current first panelist");
+    assert.deepEqual(fresh.reviewer, a);
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+});
+
+test("malformed clear patches keep the previous route", async () => {
+  const { applySettingsPatch } = await import(new URL("../http-api.js", import.meta.url).href);
+  const a = { label: "A", provider: "p", model: "p/a" };
+  const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [a], finalExpert: a, reviewer: a };
+  for (const patch of [
+    { finalExpert: [a] },
+    { finalExpert: { provider: 1, model: 2 } },
+    { finalExpert: { label: "", provider: "", model: "", unexpected: true } },
+  ]) {
+    applySettingsPatch(config, patch);
+    assert.deepEqual(config.finalExpert, a, `invalid patch ${JSON.stringify(patch)} must not clear`);
+    assert.equal(config.finalAuto, false, "invalid patch is not treated as auto-clear");
+  }
 });

@@ -1,104 +1,154 @@
-# dsh-expert-panel · Multi-round Review Expert Panel
+# DSH Expert Panel v0.3 · dsh-expert-panel
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Node >= 20](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](https://nodejs.org/en/download)
-<!-- npm: first publish pending; uncomment once the package is on the registry.
-[![npm version](https://img.shields.io/npm/v/dsh-expert-panel.svg)](https://www.npmjs.com/package/dsh-expert-panel)
--->
 
-> **Axiom**: when the main model gets stuck, run **one** adversarial cross-model review under a hard budget-and-wrap-up contract, and compress the blind spots into a dispatch the main model can execute directly.
+> The package and repository remain `dsh-expert-panel`; the Chinese product name is 「DSH 专家团」 (DSH Expert Panel).
 
-A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin. Not "more models" — the differentiator is the **hard wrap-up contract** that guarantees every summon ends with a conclusion instead of an empty report.
+## The one-sentence axiom
 
-## The pipeline (the only path)
+> **Only when the main model is stuck, run one adversarial cross-model review under a hard budget-and-wrap-up contract, and compress the unknown blind spots into a dispatch the main model can execute directly.**
 
-| Stage | Who | Permission | Output |
+The non-negotiable part is not “multiple models”; it is the **hard wrap-up contract** that guarantees a conclusion every time instead of an empty report after burning the budget.
+
+## The only pipeline
+
+| Stage | Who runs it | Permission | Output |
 |---|---|---|---|
-| **① Independent evidence** | all `panelists`, in parallel | read-only | per-expert report with file/line evidence |
-| **② Cross-review** | `reviewer` | read-only | picks apart every claim, overturns wrong ones, converges a plan |
-| **③ Arbiter verdict** | `finalExpert` (toggleable) | may write | 《Verdict & Work Dispatch》 |
+| **① Parallel evidence** | All `panelists`, in parallel | Read-only | Independent evidence with file/line references |
+| **② Cross-review** | `reviewer` | Read-only | Challenges, overturns, and a converged plan |
+| **③ Arbiter verdict** | `finalExpert` (optional) | May write | The verdict and work dispatch |
 
-Stage ② is mandatory. There are **no** single-expert or in-session-takeover side modes.
+② cannot be skipped; ③ is controlled by `enableArbiter`.
 
-## Hard wrap-up contract (the real differentiator)
+There are **no** single-expert or in-session takeover side modes.
 
-- **Step budget**: at 60% a "start wrapping up" nudge is injected; at 100% evidence tools are locked.
-- **Time budget**: at 70% of active work time (tool wait excluded) `timeBudgetLocked` is set and tools are locked.
-- **No empty verdict**: if aborted without prose, one automatic "wrap up only, no new evidence" round runs.
-- **Last resort**: fall back to the final reasoning excerpt and flag `emptyConclusion` — never a blank hand-off.
+## Hard wrap-up contract
 
-## Config (8 fields)
-
-`Config` in `index.js` (Schemastery) has exactly these keys; all of them are editable in `Settings → Expert Panel → Settings`.
-
-**Models are never typed by hand.** The expert dropdowns read the host `modelDirectories` service (provided by `@deepseek-ai/dsh-client-ui-model-selection`) — the same catalog, provider names and reasoning effort levels the new-session model picker uses. The plugin keeps no model list of its own.
-
-**The repository ships no `provider` / `model` at all.** After installing, pick a roster on that settings page first; `/expert routes` lists the routes your host actually exposes.
-
-| Field | Type | Default | Meaning |
-|---|---|---|---|
-| `finalExpert` | `{ label, provider, model, reasoningEffort? }` | empty (unconfigured) | ③ arbiter; falls back to the first panelist when empty |
-| `panelists` | array of the same object | `[]` | ① evidence experts; **parallel count = array length** (single source of truth) |
-| `reviewer` | optional same object | empty | ② cross-reviewer; falls back to the first panelist |
-| `enableArbiter` | boolean | `true` | enable ③; off runs the first two stages only |
-| `workerModel` | optional same object | empty (unconfigured) | daily worker model (display / hand-off only); does not affect the pipeline |
-| `requireApproval` | boolean | `true` | confirm card for model-initiated requests (user `/expert` never prompts) |
-| `maxStepsPerExpert` | number (min 4, step 1) | `30` | step budget; hitting it forces a wrap-up back to the main model |
-| `expertTimeoutSeconds` | number (min 60, step 1) | `1800` | active work-time budget in seconds (tool wait excluded) |
-
-## HTTP surface (4 actions)
-
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/expert-panel/api/state` | runs + config |
-| POST/PUT | `/expert-panel/api/config` | save config |
-| GET | `/expert-panel/api/detail?childId=` | child tool trace |
-| POST | `/expert-panel/api/stop` | interrupt an expert |
+- **Step budget**: a wrap-up nudge at 60%; tool lock at 100%.
+- **Active-work budget**: tool wait is excluded; at 70% the tool lock is set.
+- **No empty conclusion**: an interrupted run without prose gets one automatic “wrap up only” round.
+- **Fallback**: if there is still no prose, the last reasoning summary is returned and flagged as `emptyConclusion`.
+- **Route failover**: if an expert fails with zero output on its first step (auth, upstream 403, stream timeout), the panel switches to another panelist route and keeps a complete failover chain; the card shows “route failover A → B” in place with the original failure.
 
 ## UI
 
-Sidebar entry → two tabs:
+### Run view
 
-- **Runs**: fire a review, history, telemetry, stop / follow-up / open child session;
-- **Settings**: ① roster & pipeline, ② gating & wrap-up budget.
+- **Empty roster**: the unusable composer is hidden; the panel shows the three-stage pipeline, model-directory status, and a single “Choose experts” CTA.
+- **Start a review**: type the blocker and press “Start review”, or say “@专家 take a look” in the conversation. The panel calls the host `summon` endpoint and really starts `/expert`; it no longer copies a command and pretends it ran.
+- **One review = one pipeline card**: ① evidence → ② cross-review → ③ arbiter, with stage state (done / partial / failed), expert count, and failover count.
+- **Live budgets**: each running expert has step and active-work meters. The 60% marker is the wrap-up nudge; 70% time lock and 100% step lock turn amber with a lock icon and a one-line “wrapping up” note.
+- **Completed state**: the dispatch is front and center. Expand to switch between Verdict / Trail / Task packet, copy, open the arbiter session, or ask a specific expert a follow-up in place.
+- **Follow-up**: auto-focused input, Enter to send, Esc to cancel; sending locks the input; failures keep the text and offer retry.
+- **Stop**: first click arms an inline confirmation; it auto-cancels after 4 seconds; Esc cancels.
+- **Scope**: current session / all workspaces; the stats line keeps only reviews, steps, tokens, and failovers.
 
-Design system: 5 font sizes / 8 spacing steps / 3 radii / 4 accent colours / borderless cards.
+### Settings view
 
-All four model slots (arbiter / evidence / reviewer / worker) use the host catalog dropdown, and the reasoning-effort list only offers the levels that model declares in the catalog.
+Ordered exactly like the pipeline:
+
+1. **① Evidence roster** — host model directory grouped by provider; the whole row is clickable, keyboard-accessible, 44px touch target; the last remaining expert is explicitly disabled with “keep at least one”.
+2. **② Cross-review** — defaults to “follow the first evidence expert”; can be pinned to a model and reasoning effort.
+3. **③ Arbiter** — independent switch; when off, the review result is the final dispatch.
+4. **Daily worker (optional)** — only changes the “hand back to” line in the dispatch.
+5. **Approval & wrap-up** — approval switch; step presets 20/30/45/60/90 and active-work presets 10/15/20/30/45 minutes; 60% / 70% / 100% thresholds are visualized.
+
+**Auto-save is the only save model**: edits are debounced by 180ms; the status pill shows “syncing → synced at HH:mm:ss → failed · retry”. There is no second “Save” button.
+
+### Motion
+
+One language, designed by state change:
+
+- 4 durations (100 / 180 / 260 / 380ms) + 3 curves (`ease-out` / `ease-io` / `ease-exit`) + 3 distances (4 / 8 / 14px).
+- Only `transform` / `opacity`; heights use `grid-template-rows: 0fr ↔ 1fr`; progress uses `scaleX`.
+- Numbers tween with `requestAnimationFrame` and `tabular-nums` to avoid jumps and width drift.
+- Segmented indicator slides, stage dots breathe, lock icons enter once, copy success cross-fades.
+- `prefers-reduced-motion` removes movement, breathing, shake, and interpolation; only state colors and text change.
+- Dark/light, 390px mobile, narrow windows, and wide screens are all checked with no horizontal overflow.
+
+## The 8 config fields
+
+Models are never typed by hand: the settings page reads the host `modelDirectories` service (provided by `@deepseek-ai/dsh-client-ui-model-selection`), the same catalog as the new-session model picker.
+
+The repository ships **no default `provider` / `model`**. After installation, choose a roster in Settings (or run `/expert routes` to see available routes).
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `finalExpert` | `{ label, provider, model, reasoningEffort? }` | empty | ③ arbiter; falls back to the first panelist |
+| `panelists` | array of the same object | `[]` | ① evidence experts; parallel count = array length |
+| `reviewer` | optional object | empty | ② reviewer; falls back to the first panelist |
+| `enableArbiter` | boolean | `true` | Run ③ or stop after ② |
+| `workerModel` | optional object | empty | “Hand back to” target in the dispatch; does not change execution |
+| `requireApproval` | boolean | `true` | Confirmation card for model-initiated summons; manual `/expert` never prompts |
+| `maxStepsPerExpert` | number (4–90) | `30` | Per-expert step budget |
+| `expertTimeoutSeconds` | number (60–3600) | `1800` | Per-expert active-work budget (tool wait excluded) |
+
+## HTTP surface (5 actions)
+
+| Method | Path | Meaning |
+|---|---|---|
+| GET | `/expert-panel/api/state` | Runs + `runGroups` + config |
+| POST/PUT | `/expert-panel/api/config` | Save config (explicit clears supported) |
+| GET | `/expert-panel/api/detail?childId=` | Child-session tool trail |
+| POST | `/expert-panel/api/stop` | Interrupt an expert |
+| POST | `/expert-panel/api/summon` | Start `/expert` or `ask` in an online session (409 if offline; never fakes success) |
+
+Every route first passes the host `connection.requestRejection` 401/403 trust fence.
 
 ## Install
 
-> Not published to the npm registry yet (`npm view dsh-expert-panel` returns 404), so neither route below uses the npm package name.
+### A. Let the Agent use `plugin_manager` (recommended)
 
-**A. Through `plugin_manager` (recommended).** Ask the agent to install `dsh-expert-panel`; it calls `plugin_manager` with `action: "install_bundle"` and `target` = `github:veritaswiki/dsh-expert-panel` (or `file:/abs/path/to/dsh-expert-panel`), then `action: "set_bundle"` to enable it.
+Tell the Agent “install `dsh-expert-panel`”. It will call `plugin_manager`:
 
-**B. From source, into a profile.**
+- `action: "install_bundle"`, `target: github:veritaswiki/dsh-expert-panel` or `file:/abs/path/to/dsh-expert-panel`;
+- then `action: "set_bundle"` to enable it.
+
+### B. Link from source
 
 ```bash
 git clone https://github.com/veritaswiki/dsh-expert-panel.git
 cd dsh-expert-panel
-# dsh plugin forwards its arguments to pnpm inside the profile; --profile picks the target
 dsh plugin --profile web add .
 ```
 
-### Configure the roster right after installing
+### Manual composition
 
-Open `Settings → Expert Panel → Settings` and pick at least one evidence expert from the model dropdown (the host catalog); the arbiter / reviewer / worker slots work the same way. Until then `/expert` only answers "roster is not configured" and no model is called. `/expert routes` still prints the routes as text.
-
-## Develop
-
-```bash
-npm test
+```yaml
+- insert:
+    - id: expert-panel
+      name: 'dsh-expert-panel'
 ```
 
-## Known limitations
+- `client.js` changes: refresh the page.
+- Host changes: hot-reloaded by the loader; restart the desktop app if needed.
 
-- **It needs external models to be reachable.** All three stages run on the `provider` / `model` routes you configure; there is no local inference. Failure is not a hard stop though: when an expert fails at step 1 with zero output (auth, upstream 403, stream timeout), the run retries once on another panelist's route (the route failover in `index.js`) and only then fails the stage — so "we got a verdict in the end" does not prove the route you picked is healthy.
-- **Every summon has a real cost.** One review is N evidence experts + 1 reviewer (+ 1 arbiter when `enableArbiter` is on), each burning up to `maxStepsPerExpert`, billed on the models you picked. It is not a single cheap completion.
-- **Cross-model latency is visible.** Evidence runs in parallel, review and verdict run serially, so an end-to-end run typically takes tens of seconds to minutes; hitting the step or time budget forces a wrap-up, which yields a partial conclusion, not the fullest one.
-- **It does not replace diff-level code review.** The output is a root-cause verdict plus a work dispatch (what to change, who changes it, how to verify) — not a line-by-line patch review. Someone still has to read the diff.
-- **The model dropdown depends on the host model-selection package.** Candidates come from the `modelDirectories` service provided by `@deepseek-ai/dsh-client-ui-model-selection` (hence `engines.dsh` is `>=0.2.2-rc.1`). When the host catalog returns nothing, the page shows a degraded hint plus a "reload catalog" button — it never falls back to hand typing.
-- **You must configure the roster; no model is shipped.** With both `panelists` and `finalExpert` empty, `/expert` returns a "go configure the roster" hint, `consult_expert_panel` raises the same hint, and the system prompt carries the same warning — no implicit default model is ever used. With a single evidence expert configured, that one expert also acts as reviewer and arbiter (`normalizeConfig` fallback).
+### Configure the roster first
+
+Open Settings → DSH Expert Panel → Settings and pick at least one evidence expert from the host model catalog. Until then, `/expert` only returns “no roster configured” and no model is called. Run `/expert routes` to inspect available routes.
+
+> npm has the 0.2.1 stable release; this repository's `main` is 0.3.0. Prefer the GitHub spec or a local path until the npm release catches up.
+
+## Development
+
+```bash
+npm install
+npm test              # syntax + 29 pipeline/HTTP/settings/run-group tests
+npm run audit:paths   # local absolute-path gate
+node scripts/sanitize-check.mjs
+```
+
+The UI is verified with a browser harness that mounts the real `client.js` against mocked host state: empty roster, running, budget locks, failure, disconnect, dark/light, 390px mobile, reduced motion, and keyboard operation; axe-core runs WCAG 2 A/AA checks with 0 violations.
+
+## Known limits
+
+- **External models required.** All three stages run on your configured routes; the plugin does not infer locally. A zero-output first step can trigger a chained route failover; “we got a conclusion” does not prove the route you picked is healthy.
+- **Every summon costs real money.** One review = N evidence experts + one reviewer (+ one arbiter when enabled), each running its step budget.
+- **Cross-model latency is real.** End-to-end is usually tens of seconds to several minutes; budget limits force a staged conclusion.
+- **Not a diff-level code review.** It produces a root-cause verdict and a work dispatch, not a line-by-line patch review.
+- **The model picker depends on the host model-selection package.** If the host catalog is empty, the UI shows a degraded state and a reload button; it never falls back to hand-typed routes.
+- **You must configure the roster.** With no panelists and no final expert, `/expert`, `consult_expert_panel`, and the system prompt all return the same setup hint; no implicit default model is used. A single configured expert doubles as evidence, reviewer, and arbiter.
 
 ## License
 
