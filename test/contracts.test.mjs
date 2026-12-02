@@ -7,12 +7,14 @@ import path from "node:path";
 import {
   BUDGET,
   LABEL_PREFIX,
+  STATUS_TEXT,
   applySettingsPatch,
   buildRunLabel,
   buildSavePayload,
   computeStageState,
   countFailovers,
   dedupeFailoverEvents,
+  hasRoster,
   isClearingExpertPatch,
   isValidChildId,
   normalizeConfig,
@@ -33,6 +35,8 @@ test("contracts: buildRunLabel and parseRunLabel round-trip canonically", () => 
   assert.equal(stageIdOf({ roleTag: "final" }), "arbiter");
   assert.equal(stageIdOf({ tier: "互审" }), "review");
   assert.equal(stageIdOf({ trigger: "followup" }), "followup");
+  assert.equal(STATUS_TEXT.completed, "已完成");
+  assert.equal(STATUS_TEXT.done, "完成");
 });
 
 test("contracts: stepNudgeAt and BUDGET bounds are canonical", () => {
@@ -75,6 +79,17 @@ test("contracts: normalizeConfig, resolveEffectiveRoles, and buildSavePayload st
   applySettingsPatch(target, payload);
   assert.equal(target.finalAuto, true);
   assert.deepEqual(target.finalExpert, a);
+
+  // Explicit empty panelists must stay empty even if finalExpert is present (host/client parity),
+  // whereas omitted panelists retains legacy fallback to [finalExpert].
+  const explicitEmpty = normalizeConfig({ panelists: [], finalExpert: b, finalAuto: false });
+  assert.deepEqual(explicitEmpty.panelists, []);
+  assert.equal(hasRoster(explicitEmpty), false);
+  assert.deepEqual(buildSavePayload(explicitEmpty).panelists, []);
+
+  const legacyFinalOnly = normalizeConfig({ finalExpert: b });
+  assert.deepEqual(legacyFinalOnly.panelists, [b]);
+  assert.equal(hasRoster(legacyFinalOnly), true);
 });
 
 test("contracts: computeStageState and dedupeFailoverEvents track multi-hop failover chains", () => {
@@ -102,15 +117,17 @@ test("contracts: computeStageState and dedupeFailoverEvents track multi-hop fail
   assert.equal(computeStageState([{ status: "interrupted" }]), "interrupted");
 });
 
-test("contracts: isValidChildId blocks path traversal", () => {
+test("contracts: isValidChildId blocks path traversal and single-dot '.'", () => {
   assert.equal(isValidChildId("child-123_abc.1"), true);
+  assert.equal(isValidChildId("."), false);
+  assert.equal(isValidChildId(".."), false);
   assert.equal(isValidChildId("../etc/passwd"), false);
   assert.equal(isValidChildId("a/b"), false);
   assert.equal(isValidChildId("a\\b"), false);
   assert.equal(isValidChildId(""), false);
 });
 
-test("config-store: atomic savePersistedSettings round-trips and mtime-cached load reflects updates", () => {
+test("config-store: atomic savePersistedSettings round-trips, refreshes cache, and rolls back on disk failure", () => {
   const prevHome = process.env.DSH_HOME;
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-cfg-store-test-"));
   process.env.DSH_HOME = tmpHome;
@@ -126,11 +143,19 @@ test("config-store: atomic savePersistedSettings round-trips and mtime-cached lo
     assert.equal(loaded.maxStepsPerExpert, 45);
     assert.deepEqual(loaded.panelists, [a]);
 
-    // Update again -> mtime cache must refresh cleanly
+    // Update again -> stat cache must refresh cleanly
     savePersistedSettings(cfg, { maxStepsPerExpert: 60 });
     const reloaded = normalizeConfig({});
     loadPersistedSettings(reloaded);
     assert.equal(reloaded.maxStepsPerExpert, 60);
+
+    // Replace settings file with a non-empty directory so renameSync fails -> live cfg must remain intact!
+    const targetFile = settingsFilePath();
+    fs.rmSync(targetFile, { force: true });
+    fs.mkdirSync(targetFile, { recursive: true });
+    fs.writeFileSync(path.join(targetFile, "blocker"), "x");
+    assert.throws(() => savePersistedSettings(cfg, { maxStepsPerExpert: 80 }));
+    assert.equal(cfg.maxStepsPerExpert, 60, "failed disk save must not mutate in-memory config");
   } finally {
     process.env.DSH_HOME = prevHome;
     fs.rmSync(tmpHome, { recursive: true, force: true });

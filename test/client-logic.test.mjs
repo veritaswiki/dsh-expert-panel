@@ -16,7 +16,16 @@ import {
   shortCwd,
   shortRoute,
 } from "../src/client/ui-kit.js";
-import { assembleClientBundle } from "../scripts/build-client.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  assembleClientBundle,
+  assembleClientBundleFromSources,
+  stripModuleSyntax,
+} from "../scripts/build-client.mjs";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("flattenHostModels and hostModelGroups normalize host catalog entries", () => {
   const groups = [
@@ -176,10 +185,37 @@ test("extractChildMetrics and ui-kit formatters handle edge values cleanly", () 
   assert.equal(shortRoute(""), "未配置");
 });
 
-test("build-client assembles deterministic bundle with zero ESM leakage", () => {
+test("build-client assembles deterministic bundle with zero ESM leakage and byte-faithful EP_CSS", () => {
   const bundle = assembleClientBundle();
   assert.ok(bundle.includes("window.__ModuleLoader__.load({"));
   assert.ok(!/^\s*export\s+(?:function|const|let|class)\b/m.test(bundle), "no top-level export keywords remain");
   assert.ok(!/^\s*import\s+[\s\S]*?from\s+['"]/m.test(bundle), "no import statements remain");
   assert.ok(bundle.includes("ctx.inject(['modelDirectories']"), "preserves modelDirectories injection");
+
+  const cssDeclIdx = bundle.indexOf("const EP_CSS = `");
+  const contractsIdx = bundle.indexOf("/* ═══ lib/contracts.js ═══ */");
+  assert.ok(cssDeclIdx > 0 && cssDeclIdx < contractsIdx, "EP_CSS is emitted before client modules (no TDZ hazard)");
+
+  const rawCss = fs.readFileSync(path.join(REPO_ROOT, "src/client/panel.css"), "utf8").trimEnd();
+  assert.ok(bundle.includes(`const EP_CSS = \`\n${rawCss}\n\`;`), "EP_CSS is byte-faithful without injected indentation");
+});
+
+test("build-client rejects duplicate top-level declarations and unsupported ESM syntax", () => {
+  assert.throws(
+    () =>
+      assembleClientBundleFromSources(
+        [
+          { relPath: "a.js", raw: "export function dup() { return 1; }\nexport function apply() {}" },
+          { relPath: "b.js", raw: "function dup() { return 2; }" },
+        ],
+        ".a{}",
+      ),
+    /top-level identifier collision 'dup'/,
+  );
+
+  assert.throws(() => stripModuleSyntax("export default function foo() {}", "a.js"), /export default/);
+  assert.throws(() => stripModuleSyntax("export { foo } from './b.js';", "a.js"), /re-export/);
+  assert.throws(() => stripModuleSyntax("import * as ns from './b.js';", "a.js"), /namespace import/);
+  assert.throws(() => stripModuleSyntax("import { foo as bar } from './b.js';", "a.js"), /aliased import/);
+  assert.throws(() => stripModuleSyntax("import './side-effect.js';", "a.js"), /side-effect import/);
 });

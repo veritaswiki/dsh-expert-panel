@@ -263,7 +263,7 @@ export function apply(ctx, rawConfig = {}) {
         try {
           const outcome = await engine.runFollowupExpert({
             parent: caller,
-            targetSpec: args.followup_target || args.expert || "last",
+            targetSpec: args.followup_target || "last",
             question,
             signal: controller.signal,
             runId,
@@ -424,7 +424,7 @@ export function apply(ctx, rawConfig = {}) {
         );
         return formatDispatch({ tier, config, userGuidance, ...outcome });
       } catch (error) {
-        store.endRun(runId, controller.signal.aborted ? "interrupted" : "error");
+        store.endRun(runId, store.isRunStopped(runId, controller.signal) ? "interrupted" : "error");
         throw error;
       } finally {
         release();
@@ -647,7 +647,7 @@ export function apply(ctx, rawConfig = {}) {
         );
       })
       .catch((error) => {
-        const stopped = Boolean(controller.signal.aborted);
+        const stopped = store.isRunStopped(runId, controller.signal);
         store.endRun(runId, stopped ? "interrupted" : "error");
         if (stopped) return;
         deliverToParent(

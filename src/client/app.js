@@ -97,8 +97,8 @@ export function ExpertPanel({ sessionId, store, openSession }) {
         setSaveState({ status: 'saving', at: 0, error: '' });
       }
       const task = inflightRef.current.then(async () => {
-        if (seq !== saveSeqRef.current || (isHydration && configVersionRef.current > 0)) return;
         try {
+          if (seq !== saveSeqRef.current || (isHydration && configVersionRef.current > 0)) return;
           const res = await callHostApi('config', 'PUT', payload, 12000);
           if (seq !== saveSeqRef.current || (isHydration && configVersionRef.current > 0)) return;
           saveFailedRef.current = false;
@@ -225,6 +225,7 @@ export function ExpertPanel({ sessionId, store, openSession }) {
   }, [pollHost, store]);
 
   const flushSave = React.useCallback(() => {
+    clearTimeout(saveTimerRef.current);
     const payload = pendingSaveRef.current;
     if (!payload) return;
     pendingSaveRef.current = null;

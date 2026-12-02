@@ -110,7 +110,7 @@ test("stalledBeforeStart actually triggers watchdog interrupt and timeout banner
     ctx: harness.ctx,
     config,
     store,
-    timing: { watchdogIntervalMs: 10, stallMinMs: 25, stallMaxMs: 30, idleTimeoutMs: 5000 },
+    timing: { watchdogIntervalMs: 10, stallMaxMs: 30, idleTimeoutMs: 5000 },
   });
   engine.attachGuardsAndLifecycle();
 
@@ -634,5 +634,323 @@ test("tool.execute follow-up registers controller and records interrupted status
   );
   const fuGroup = statePayload.runGroups.find((g) => g.tier === "followup");
   assert.equal(fuGroup.status, "interrupted", "stopped tool follow-up records interrupted, not completed");
+});
+
+test("watchdog captures early tool/call during startActivation and flushes unpaired tool/call on step/start", async () => {
+  let resolveRun;
+  let capturedSession;
+  const harness = makeEngineHarness({
+    onInterrupt() {
+      resolveRun?.({ stopReason: "aborted", output: [] });
+    },
+    async startActivation(spec, { ctx }) {
+      capturedSession = { id: spec.childId, seq: 0, snapshotEvents: () => [] };
+      const childAgent = {
+        id: spec.childId,
+        session: capturedSession,
+        ctx: {
+          effect: (f) => {
+            f();
+            return () => {};
+          },
+          tools: { restrict: () => () => {} },
+          systemPrompt: { section: () => () => {} },
+          on: () => () => {},
+        },
+      };
+      ctx.emit("agent/created", { agent: childAgent });
+      // Emit tool/call synchronously INSIDE startActivation before it resolves!
+      ctx.emit("session/event", capturedSession, { type: "tool/call", data: { name: "bash" } });
+      return {
+        childId: spec.childId,
+        result: new Promise((resolve) => {
+          resolveRun = resolve;
+        }),
+      };
+    },
+  });
+
+  const config = { panelists: [], maxStepsPerExpert: 30, expertTimeoutSeconds: 60 };
+  const store = createRunStore(config);
+  const engine = createExpertEngine({
+    ctx: harness.ctx,
+    config,
+    store,
+    timing: { watchdogIntervalMs: 10, stallMaxMs: 25, idleTimeoutMs: 45 },
+  });
+  engine.attachGuardsAndLifecycle();
+
+  const runId = store.beginRun("root", "review", [{ label: "EarlyTool" }], "early tool test");
+  const keepAlive = setTimeout(() => {}, 2_000);
+  try {
+    const promise = engine.runExpert({
+      parent: harness.rootAgent,
+      expert: { label: "EarlyTool", provider: "p", model: "m" },
+      tier: "panel",
+      roleTag: "panel",
+      stageLabel: "独立取证",
+      readOnly: true,
+      label: "⚡专家团·会诊·EarlyTool",
+      promptBlocks: [{ type: "text", text: "diagnose" }],
+      runId,
+    });
+
+    // Wait past stallMaxMs (25ms): because early tool/call was captured, stall MUST NOT fire!
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(harness.interrupts.length, 0, "early tool/call during startActivation must prevent false stall kill");
+
+    // Emit step/start WITHOUT a prior tool/result -> must flush unpaired activeToolCount so idle timeout triggers!
+    harness.ctx.emit("session/event", capturedSession, { type: "step/start" });
+    const res = await promise;
+    assert.equal(harness.interrupts.length, 1, "flushing unpaired tool/call on step/start unblocks idle watchdog");
+    assert.match(res.text, /连续 5 分钟无流式响应/, "triggers idle timeout instead of stall");
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
+
+test("O3 wrap-up timeout interrupts and cancels child subagent and clears currentTool", async () => {
+  let cancelCalls = 0;
+  const events = [
+    { seq: 1, type: "step/start" },
+    { seq: 2, type: "step/start" },
+    { seq: 3, type: "step/start" },
+  ];
+  const harness = makeEngineHarness({
+    async onSendMessage(_root, childId) {
+      store.getChild(childId).currentTool = "read";
+      harness.resident.set(childId, {
+        handle: {
+          agent: {
+            cancel() {
+              cancelCalls += 1;
+            },
+          },
+        },
+        result: {
+          // Never resolves -> forces wrapupTimeoutMs expiration
+          promise: new Promise(() => {}),
+        },
+      });
+    },
+    async startActivation(spec, { ctx }) {
+      const childAgent = {
+        id: spec.childId,
+        session: { id: spec.childId, seq: 0, snapshotEvents: () => events },
+        ctx: {
+          effect: (f) => {
+            f();
+            return () => {};
+          },
+          tools: { restrict: () => () => {} },
+          systemPrompt: { section: () => () => {} },
+          on: () => () => {},
+        },
+      };
+      ctx.emit("agent/created", { agent: childAgent });
+      return {
+        childId: spec.childId,
+        result: Promise.resolve({ stopReason: "max-steps", output: [] }),
+      };
+    },
+  });
+
+  const config = { panelists: [], maxStepsPerExpert: 30, expertTimeoutSeconds: 60 };
+  const store = createRunStore(config);
+  const engine = createExpertEngine({ ctx: harness.ctx, config, store, timing: { wrapupTimeoutMs: 25 } });
+  engine.attachGuardsAndLifecycle();
+
+  const runId = store.beginRun("root", "review", [{ label: "SlowWrap" }], "o3 timeout test");
+  const keepAlive = setTimeout(() => {}, 1_000);
+  let res;
+  try {
+    res = await engine.runExpert({
+      parent: harness.rootAgent,
+      expert: { label: "SlowWrap", provider: "p", model: "m" },
+      tier: "panel",
+      roleTag: "panel",
+      stageLabel: "独立取证",
+      readOnly: true,
+      label: "⚡专家团·会诊·SlowWrap",
+      promptBlocks: [{ type: "text", text: "diagnose" }],
+      runId,
+    });
+  } finally {
+    clearTimeout(keepAlive);
+  }
+
+  assert.equal(harness.interrupts.length, 1, "timed-out O3 wrap-up interrupts child");
+  assert.equal(cancelCalls, 1, "timed-out O3 wrap-up cancels resident child agent");
+  assert.equal(store.getChild(res.childId).currentTool, "", "currentTool cleared in O3 finally");
+  assert.equal(store.getChild(res.childId).emptyConclusion, true);
+});
+
+test("runFollowupExpert recovers fallback prose from session events and restores meta.startSeq", async () => {
+  const sessionEvents = [
+    { seq: 1, type: "step/start" },
+    { seq: 2, type: "assistant/message", data: { message: { content: [{ type: "text", text: "initial prose" }] } } },
+  ];
+  let childSession;
+  const harness = makeEngineHarness({
+    async onSendMessage(_root, childId) {
+      sessionEvents.push({ seq: 3, type: "step/start" });
+      sessionEvents.push({
+        seq: 4,
+        type: "assistant/message",
+        data: { message: { content: [{ type: "text", text: "followup fallback prose" }] } },
+      });
+      childSession.seq = 4;
+      harness.resident.set(childId, {
+        result: { promise: Promise.resolve({ stopReason: "completed", output: [] }) },
+      });
+    },
+    async startActivation(spec, { ctx }) {
+      childSession = {
+        id: spec.childId,
+        seq: 0,
+        snapshotEvents: (fromSeq = 0) => sessionEvents.filter((e) => e.seq > fromSeq),
+      };
+      const childAgent = {
+        id: spec.childId,
+        session: childSession,
+        ctx: {
+          effect: (f) => {
+            f();
+            return () => {};
+          },
+          tools: { restrict: () => () => {} },
+          systemPrompt: { section: () => () => {} },
+          on: () => () => {},
+        },
+      };
+      ctx.emit("agent/created", { agent: childAgent });
+      childSession.seq = 2;
+      return {
+        childId: spec.childId,
+        result: Promise.resolve({ stopReason: "completed", output: [{ type: "text", text: "initial prose" }] }),
+      };
+    },
+  });
+
+  const config = { panelists: [], maxStepsPerExpert: 30, expertTimeoutSeconds: 60 };
+  const store = createRunStore(config);
+  const engine = createExpertEngine({ ctx: harness.ctx, config, store });
+  engine.attachGuardsAndLifecycle();
+
+  const run1 = store.beginRun("root", "review", [{ label: "Alpha" }], "initial");
+  const initial = await engine.runExpert({
+    parent: harness.rootAgent,
+    expert: { label: "Alpha", provider: "p", model: "m" },
+    tier: "panel",
+    roleTag: "panel",
+    stageLabel: "独立取证",
+    readOnly: true,
+    label: "⚡专家团·会诊·Alpha",
+    promptBlocks: [{ type: "text", text: "diagnose" }],
+    runId: run1,
+  });
+  const meta = store.getChild(initial.childId);
+  assert.equal(meta.startSeq, 0);
+
+  const run2 = store.beginRun("root", "followup", [{ label: "Alpha" }], "followup");
+  const fu = await engine.runFollowupExpert({
+    parent: harness.rootAgent,
+    targetSpec: "last",
+    question: "clarify",
+    runId: run2,
+  });
+  assert.equal(fu.text, "followup fallback prose", "followup recovers prose via scanSessionForFallback");
+  assert.equal(meta.startSeq, 0, "meta.startSeq is restored to original value after followup");
+  assert.equal(store.getRun(run2).followupChild.emptyConclusion, false);
+});
+
+test("agent/created disposes prior child disposer BEFORE registering new effect, and pruneChildren preserves active disposers", () => {
+  const order = [];
+  const harness = makeEngineHarness({});
+  const config = { panelists: [], maxStepsPerExpert: 30, expertTimeoutSeconds: 60 };
+  const store = createRunStore(config);
+  const engine = createExpertEngine({ ctx: harness.ctx, config, store });
+  engine.attachGuardsAndLifecycle();
+
+  const runId = store.beginRun("root", "review", [{ label: "Alpha" }], "recreate");
+  store.registerChild({
+    childId: "child-recreate",
+    runId,
+    rootId: "root",
+    status: "completed",
+    startedAt: 1,
+    readOnly: true,
+    expertLabel: "Alpha",
+    expertRoute: "p/m",
+  });
+
+  const makeAgent = (gen) => ({
+    id: "child-recreate",
+    session: { id: "child-recreate", seq: gen, snapshotEvents: () => [] },
+    ctx: {
+      effect(fn) {
+        order.push(`register-${gen}`);
+        const cleanup = fn();
+        return () => {
+          order.push(`dispose-${gen}`);
+          cleanup?.();
+        };
+      },
+      tools: { restrict: () => () => {} },
+      systemPrompt: { section: () => () => {} },
+      on: () => () => {},
+    },
+  });
+
+  harness.ctx.emit("agent/created", { agent: makeAgent(1) });
+  harness.ctx.emit("agent/created", { agent: makeAgent(2) });
+  assert.deepEqual(order, ["register-1", "dispose-1", "register-2"], "prior disposer must run before new registration");
+
+  // Even past CHILD_RETENTION_LIMIT, a child with an active disposer or retained run must never be evicted.
+  for (let i = 0; i < BUDGET.CHILD_RETENTION_LIMIT + 10; i++) {
+    store.registerChild({ childId: `old-${i}`, runId: "untracked", rootId: "root", status: "completed", startedAt: 10 + i });
+  }
+  assert.equal(store.hasChild("child-recreate"), true, "active-disposer child is protected from retention pruning");
+});
+
+test("HTTP API returns 400 on invalid childId and malformed request URL", async () => {
+  let handler;
+  const ctx = {
+    inject(_deps, mount) {
+      mount({
+        effect: (fn) => fn(),
+        connection: { requestRejection: () => undefined },
+        webServer: {
+          register(route) {
+            handler = route.handler;
+            return () => {};
+          },
+        },
+      });
+    },
+    get: () => undefined,
+  };
+  registerExpertPanelHttp(ctx, { config: {}, store: createRunStore({}) });
+
+  const invokeGet = async (url) => {
+    let status;
+    let payload;
+    await handler(
+      { url, method: "GET", headers: {} },
+      {
+        writeHead(code) {
+          status = code;
+        },
+        end(body) {
+          payload = body ? JSON.parse(body) : null;
+        },
+      },
+    );
+    return { status, payload };
+  };
+
+  assert.equal((await invokeGet("/expert-panel/api/detail?childId=../etc/passwd")).status, 400);
+  assert.equal((await invokeGet("/expert-panel/api/detail?childId=.")).status, 400);
+  assert.equal((await invokeGet("http://[::1")).status, 400);
 });
 

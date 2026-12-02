@@ -1,4 +1,4 @@
-import { applySettingsPatch } from "./lib/contracts.js";
+import { applySettingsPatch, isValidChildId } from "./lib/contracts.js";
 import { loadPersistedSettings, savePersistedSettings } from "./lib/config-store.js";
 import { buildRunGroups } from "./lib/session-analytics.js";
 import { createRunStore } from "./lib/run-store.js";
@@ -74,15 +74,20 @@ export function registerExpertPanelHttp(ctx, deps = {}) {
             return;
           }
 
-          const url = new URL(req.url ?? "/", "http://placeholder.invalid");
-          if (!url.pathname.startsWith("/expert-panel/api/")) {
-            res.writeHead(404);
-            res.end();
-            return;
-          }
-          const action = url.pathname.slice("/expert-panel/api/".length);
-
           try {
+            let url;
+            try {
+              url = new URL(req.url ?? "/", "http://placeholder.invalid");
+            } catch {
+              throw new HttpError(400, "Invalid request URL");
+            }
+            if (!url.pathname.startsWith("/expert-panel/api/")) {
+              res.writeHead(404);
+              res.end();
+              return;
+            }
+            const action = url.pathname.slice("/expert-panel/api/".length);
+
             if (req.method === "GET" && action === "state") {
               sendJson(res, 200, store.buildStateSnapshot(ctx));
               return;
@@ -97,6 +102,10 @@ export function registerExpertPanelHttp(ctx, deps = {}) {
               const childId = url.searchParams.get("childId") ?? "";
               if (!childId) {
                 sendJson(res, 400, { error: "Missing childId" });
+                return;
+              }
+              if (!isValidChildId(childId)) {
+                sendJson(res, 400, { error: "Invalid childId" });
                 return;
               }
               sendJson(res, 200, store.loadDetail(childId));
