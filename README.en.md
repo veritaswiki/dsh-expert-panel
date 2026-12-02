@@ -41,31 +41,31 @@ There are **no** single-expert or in-session takeover side modes.
 - **Live budgets**: each running expert has step and active-work meters. The 60% marker is the wrap-up nudge; 70% time lock and 100% step lock turn amber with a lock icon and a one-line “wrapping up” note.
 - **Completed state**: the dispatch is front and center. Expand to switch between Verdict / Trail / Task packet, copy, open the arbiter session, or ask a specific expert a follow-up in place.
 - **Follow-up**: auto-focused input, Enter to send, Esc to cancel; sending locks the input; failures keep the text and offer retry.
-- **Stop**: first click arms an inline confirmation; it auto-cancels after 4 seconds; Esc cancels.
+- **Stop**: first click arms an inline confirmation focusing the safe Cancel button; it auto-cancels after 4.2 seconds; Esc cancels and restores focus.
 - **Scope**: current session / all workspaces; the stats line keeps only reviews, steps, tokens, and failovers.
 
 ### Settings view
 
 Ordered exactly like the pipeline:
 
-1. **① Evidence roster** — host model directory grouped by provider; the whole row is clickable, keyboard-accessible, 44px touch target; the last remaining expert is explicitly disabled with “keep at least one”.
+1. **① Evidence roster** — host model directory grouped by provider; whole row clickable, keyboard-accessible, 44px touch target; click `↑` to promote #1 priority; the last remaining expert displays “keep at least one” with tactile nudge and reduced-motion-safe color feedback on click.
 2. **② Cross-review** — defaults to “follow the first evidence expert”; can be pinned to a model and reasoning effort.
 3. **③ Arbiter** — independent switch; when off, the review result is the final dispatch.
 4. **Daily worker (optional)** — only changes the “hand back to” line in the dispatch.
 5. **Approval & wrap-up** — approval switch; step presets 20/30/45/60/90 and active-work presets 10/15/20/30/45 minutes; 60% / 70% / 100% thresholds are visualized.
 
-**Auto-save is the only save model**: edits are debounced by 180ms; the status pill shows “syncing → synced at HH:mm:ss → failed · retry”. There is no second “Save” button.
+**Auto-save is the only save model**: edits are debounced by 180ms; the status pill shows “auto-save on → syncing… → synced · HH:mm → failed · retry”. There is no second “Save” button.
 
 ### Motion
 
 One language, designed by state change:
 
-- 4 durations (100 / 180 / 260 / 380ms) + 3 curves (`ease-out` / `ease-io` / `ease-exit`) + 3 distances (4 / 8 / 14px).
-- Only `transform` / `opacity`; heights use `grid-template-rows: 0fr ↔ 1fr`; progress uses `scaleX`.
-- Numbers tween with `requestAnimationFrame` and `tabular-nums` to avoid jumps and width drift.
-- Segmented indicator slides, stage dots breathe, lock icons enter once, copy success cross-fades.
-- `prefers-reduced-motion` removes movement, breathing, shake, and interpolation; only state colors and text change.
-- Dark/light, 390px mobile, narrow windows, and wide screens are all checked with no horizontal overflow.
+- 4 durations (90 / 160 / 240 / 360ms) + 4 curves (`ease-out` / `ease-spring` / `ease-io` / `ease-exit`) + 3 distances (4 / 8 / 12px).
+- Compositor-only (`transform` / `opacity` / `clip-path`): segmented indicators and shared filter underlines slide via `clip-path`, skeletons use `translateX` sheen, section jumps use a `::after` compositor ring, heights use `grid-template-rows: 0fr ↔ 1fr`, progress bars use `scaleX`.
+- Numbers tween via direct DOM writes in `requestAnimationFrame` + `tabular-nums` (zero React re-renders per frame, interruptible mid-flight).
+- Long histories stay smooth with lazy `Collapse` subtrees, memoized cards/Markdown, and progressive 20-item paging (measured CLS = 0 across 57-card stress tests).
+- `prefers-reduced-motion` removes movement, breathing, sheen, shake, and interpolation; only clear state colors and text transitions remain.
+- Dark/light (all semantic tokens, primary buttons, and done stage nodes meet WCAG AA contrast), 390px mobile, narrow windows, and wide screens are verified with zero horizontal overflow.
 
 ## The 8 config fields
 
@@ -134,12 +134,12 @@ Open Settings → DSH Expert Panel → Settings and pick at least one evidence e
 
 ```bash
 npm install
-npm test              # syntax + 29 pipeline/HTTP/settings/run-group tests
+npm test              # syntax + 38 pipeline/HTTP/settings/run-group tests
 npm run audit:paths   # local absolute-path gate
 node scripts/sanitize-check.mjs
 ```
 
-The UI is verified with a browser harness that mounts the real `client.js` against mocked host state: empty roster, running, budget locks, failure, disconnect, dark/light, 390px mobile, reduced motion, and keyboard operation; axe-core runs WCAG 2 A/AA checks with 0 violations.
+The UI is verified with Playwright + Chromium mounting the real `client.js` against mocked host endpoints: empty roster, empty catalog, auto-save retry and poll isolation, live budget locks and failover, two-step stop confirmation, completed/degraded/failed/interrupted cards, multi-card follow-up focus, disconnect recovery, keyboard navigation, dark/light WCAG AA contrast checks, 390px mobile, reduced motion, and 57-card FPS/CLS stress benchmarks.
 
 ## Known limits
 

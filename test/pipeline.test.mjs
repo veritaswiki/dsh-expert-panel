@@ -614,3 +614,434 @@ test("malformed clear patches keep the previous route", async () => {
     assert.equal(config.finalAuto, false, "invalid patch is not treated as auto-clear");
   }
 });
+
+test("/expert command launches all configured panelists without TDZ crash and forwards attachments", async () => {
+  const { ctx, state, rootAgent } = makeContext();
+  const seenPrompts = [];
+  ctx.subagents.startActivation = async (spec) => {
+    seenPrompts.push({ label: spec.label, prompt: spec.request?.prompt });
+    const childAgent = {
+      id: spec.childId,
+      session: { id: spec.childId, seq: 0, snapshotEvents: () => [] },
+      inbox: { append() {} },
+      ctx: { effect: (f) => { f(); return () => {}; }, tools: { restrict: () => () => {} }, systemPrompt: { section: () => () => {} }, on: () => () => {} },
+    };
+    ctx.emit("agent/created", { agent: childAgent });
+    return {
+      childId: spec.childId,
+      result: Promise.resolve({ stopReason: "completed", output: [{ type: "text", text: "ok" }] }),
+    };
+  };
+  applyPlugin(
+    ctx,
+    Config({
+      ...baseConfig,
+      panelists: [
+        { label: "Alpha", provider: "fake", model: "fake/alpha" },
+        { label: "Beta", provider: "fake", model: "fake/beta" },
+      ],
+    }),
+  );
+  const imgAttachment = { type: "image", mimeType: "image/png", data: "abc" };
+  const out = await state.commands[0].handler({
+    agent: rootAgent,
+    rawInput: "定位偶发 401 鉴权失败",
+    attachments: [imgAttachment],
+  });
+  assert.equal(out.kind, "success");
+  assert.match(out.text, /Alpha、Beta/);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(seenPrompts.length, 4, "2 panelists + 1 reviewer + 1 arbiter");
+  assert.equal(seenPrompts[0].prompt[0], imgAttachment, "attachments are forwarded to panelists");
+  assert.equal(seenPrompts[2].prompt[0], imgAttachment, "attachments are forwarded to Stage 2 reviewer");
+  assert.equal(seenPrompts[3].prompt[0], imgAttachment, "attachments are forwarded to Stage 3 arbiter");
+});
+
+test("patching panelists from 1 to 3 keeps maxPanelists in sync", async () => {
+  const { applySettingsPatch } = await import(new URL("../http-api.js", import.meta.url).href);
+  const config = { maxPanelists: 1, panelists: [{ label: "A", provider: "p", model: "p/a" }] };
+  applySettingsPatch(config, {
+    panelists: [
+      { label: "A", provider: "p", model: "p/a" },
+      { label: "B", provider: "p", model: "p/b" },
+      { label: "C", provider: "p", model: "p/c" },
+    ],
+  });
+  assert.equal(config.panelists.length, 3);
+  assert.equal(config.maxPanelists, 3);
+});
+
+test("failover subagent label reflects the fallback expert rather than the failed route", async () => {
+  const { ctx, state, rootAgent } = makeContext();
+  const labels = [];
+  let attempt = 0;
+  ctx.subagents.startActivation = async (spec) => {
+    labels.push(spec.label);
+    const childAgent = {
+      id: spec.childId,
+      session: { id: spec.childId, seq: 0, snapshotEvents: () => [] },
+      inbox: { append() {} },
+      ctx: { effect: (f) => { f(); return () => {}; }, tools: { restrict: () => () => {} }, systemPrompt: { section: () => () => {} }, on: () => () => {} },
+    };
+    ctx.emit("agent/created", { agent: childAgent });
+    attempt += 1;
+    if (attempt === 1) {
+      return { childId: spec.childId, result: Promise.resolve({ stopReason: "error", output: [] }) };
+    }
+    return { childId: spec.childId, result: Promise.resolve({ stopReason: "completed", output: [{ type: "text", text: "结论" }] }) };
+  };
+  applyPlugin(
+    ctx,
+    Config({
+      ...baseConfig,
+      enableArbiter: false,
+      panelists: [
+        { label: "BrokenOne", provider: "fake", model: "fake/broken" },
+        { label: "HealthyTwo", provider: "fake", model: "fake/healthy" },
+      ],
+      reviewer: { label: "HealthyTwo", provider: "fake", model: "fake/healthy" },
+    }),
+  );
+  await state.tool.execute(
+    { category: "stuck_bug", problem_summary: "p", attempted_steps: "a" },
+    { agent: rootAgent, signal: new AbortController().signal },
+  );
+  const failoverLabel = labels.find((l) => l.includes("灾备"));
+  assert.ok(failoverLabel, "a failover child was spawned");
+  assert.ok(failoverLabel.includes("HealthyTwo"), `expected fallback label HealthyTwo, got ${failoverLabel}`);
+  assert.ok(!failoverLabel.includes("BrokenOne"), `must not retain failed model name: ${failoverLabel}`);
+});
+
+test("buildRunGroups surfaces followup runs via childIds and preserves interrupted status", async () => {
+  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+  const runs = new Map([
+    ["f1", { runId: "f1", parentId: "s1", tier: "followup", status: "running", startedAt: 2000, experts: ["A"], childIds: ["c1"] }],
+    ["i1", { runId: "i1", parentId: "s1", tier: "review_no_arbiter", status: "done", startedAt: 1000, experts: ["A"], childIds: ["c2"] }],
+  ]);
+  const children = new Map([
+    ["c1", { runId: "orig", childId: "c1", roleTag: "final", expertLabel: "A", expertRoute: "p/a", status: "running", liveSteps: 2, maxSteps: 30 }],
+    ["c2", { runId: "i1", childId: "c2", roleTag: "panel", expertLabel: "A", expertRoute: "p/a", status: "interrupted", liveSteps: 4, maxSteps: 30 }],
+  ]);
+  const groups = buildRunGroups(runs, children, { maxStepsPerExpert: 30 });
+  const followup = groups.find((g) => g.runId === "f1");
+  const interrupted = groups.find((g) => g.runId === "i1");
+  assert.equal(followup.stages.length, 1);
+  assert.equal(followup.stages[0].id, "followup");
+  assert.equal(followup.stages[0].experts.length, 1, "followup child matched through run.childIds");
+  assert.equal(interrupted.status, "interrupted");
+});
+
+test("POST /api/stop only interrupts running children and leaves completed runs untouched", async () => {
+  const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
+  let handler;
+  const interruptedIds = [];
+  const children = new Map([
+    ["c-done", { runId: "r-old", parentId: "sess-1", childId: "c-done", roleTag: "final", expertLabel: "Old", status: "completed", finalResponsePreview: "old verdict" }],
+    ["c-live", { runId: "r-live", parentId: "sess-1", childId: "c-live", roleTag: "panel", expertLabel: "Live", status: "running" }],
+  ]);
+  const runs = new Map([
+    ["r-old", { runId: "r-old", parentId: "sess-1", tier: "review", status: "done", startedAt: 1000, childIds: ["c-done"], experts: ["Old"] }],
+    ["r-live", { runId: "r-live", parentId: "sess-1", tier: "review", status: "running", startedAt: 2000, childIds: ["c-live"], experts: ["Live"] }],
+  ]);
+  const controller = new AbortController();
+  const ctx = {
+    subagents: {
+      interrupt: (cid) => interruptedIds.push(cid),
+      manager: { resident: new Map() },
+    },
+    inject(_deps, mount) {
+      mount({
+        effect: (fn) => fn(),
+        connection: { requestRejection() { return undefined; } },
+        webServer: { register(route) { handler = route.handler; return () => {}; } },
+      });
+    },
+    get(name) {
+      if (name === "agents") {
+        return {
+          get: (id) => ({ id, status: id === "c-live" ? "running" : "idle" }),
+          roots: () => [],
+        };
+      }
+      return undefined;
+    },
+  };
+  registerExpertPanelHttp(ctx, {
+    config: {},
+    expertChildren: children,
+    manualControllers: new Map([["sess-1", new Set([controller])]]),
+    runs,
+  });
+  let status;
+  let payload;
+  await handler(
+    {
+      url: "/expert-panel/api/stop",
+      method: "POST",
+      headers: {},
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify({ sessionId: "sess-1" }));
+      },
+    },
+    { writeHead(code) { status = code; }, end(raw) { payload = JSON.parse(raw); } },
+  );
+  assert.equal(status, 200);
+  assert.equal(payload.ok, true);
+  assert.deepEqual(interruptedIds, ["c-live"], "only the running child is interrupted");
+  assert.equal(children.get("c-done").status, "completed", "completed historical child must not be marked interrupted");
+  assert.equal(children.get("c-live").status, "interrupted");
+  assert.equal(children.get("c-live").userStopped, true);
+  assert.equal(controller.signal.aborted, true);
+});
+
+test("multi-route failover never ping-pongs infinitely when every panelist fails at step 0", async () => {
+  const { ctx, state, rootAgent } = makeContext();
+  const spawnedRoutes = [];
+  ctx.subagents.startActivation = async (spec) => {
+    spawnedRoutes.push(`${spec.request?.provider}/${spec.request?.model}`);
+    const childAgent = {
+      id: spec.childId,
+      session: { id: spec.childId, seq: 0, snapshotEvents: () => [] },
+      inbox: { append() {} },
+      ctx: { effect: (f) => { f(); return () => {}; }, tools: { restrict: () => () => {} }, systemPrompt: { section: () => () => {} }, on: () => () => {} },
+    };
+    ctx.emit("agent/created", { agent: childAgent });
+    return { childId: spec.childId, result: Promise.resolve({ stopReason: "error", output: [] }) };
+  };
+  applyPlugin(
+    ctx,
+    Config({
+      ...baseConfig,
+      enableArbiter: false,
+      panelists: [
+        { label: "A", provider: "fake", model: "fake/a" },
+        { label: "B", provider: "fake", model: "fake/b" },
+        { label: "C", provider: "fake", model: "fake/c" },
+      ],
+      reviewer: { label: "A", provider: "fake", model: "fake/a" },
+    }),
+  );
+  const res = await state.tool.execute(
+    { category: "stuck_bug", problem_summary: "all fail", attempted_steps: "none" },
+    { agent: rootAgent, signal: new AbortController().signal },
+  );
+  const text = typeof res === "string" ? res : JSON.stringify(res);
+  assert.match(text, /失败|未|error/i, "returns failure summary after exhausting failover routes");
+  // 3 panelists × 4 distinct routes (3 panelists + baseConfig.finalExpert) = 12 finite activations; zero ping-pong loop
+  assert.equal(spawnedRoutes.length, 12, `expected 12 finite failover activations, got ${spawnedRoutes.length}`);
+});
+
+test("buildRunGroups and /api/state isolate followupChild from original completed run", async () => {
+  const { buildRunGroups, registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url).href);
+  const origChild = {
+    runId: "r-orig",
+    parentId: "s1",
+    childId: "c-orig",
+    roleTag: "final",
+    stageLabel: "终裁定稿",
+    expertLabel: "Arbiter",
+    expertRoute: "p/arbiter",
+    status: "completed",
+    startedAt: 1000,
+    liveSteps: 10,
+    maxSteps: 30,
+    finalResponsePreview: "original verdict text",
+    activeFollowup: {
+      runId: "r-fu",
+      childId: "c-orig",
+      roleTag: "followup",
+      stageLabel: "追问",
+      expertLabel: "Arbiter",
+      expertRoute: "p/arbiter",
+      status: "running",
+      startedAt: 2000,
+      liveSteps: 1,
+      maxSteps: 30,
+      currentTool: "read_file",
+    },
+  };
+  const runs = new Map([
+    ["r-orig", { runId: "r-orig", parentId: "s1", tier: "review", status: "done", startedAt: 1000, experts: ["Arbiter"], childIds: ["c-orig"] }],
+    [
+      "r-fu",
+      {
+        runId: "r-fu",
+        parentId: "s1",
+        tier: "followup",
+        status: "done",
+        startedAt: 2000,
+        experts: ["Arbiter"],
+        childIds: ["c-orig"],
+        followupChild: {
+          runId: "r-fu",
+          childId: "c-orig",
+          roleTag: "followup",
+          stageLabel: "追问",
+          expertLabel: "Arbiter",
+          expertRoute: "p/arbiter",
+          status: "completed",
+          startedAt: 2000,
+          liveSteps: 3,
+          maxSteps: 30,
+          responsePreview: "followup answer text",
+          promptPreview: "explain line 42",
+          lastTelemetry: { totalTokens: 512, steps: 3 },
+        },
+      },
+    ],
+  ]);
+  const children = new Map([["c-orig", origChild]]);
+  const groups = buildRunGroups(runs, children, { maxStepsPerExpert: 30 });
+  const origGroup = groups.find((g) => g.runId === "r-orig");
+  const fuGroup = groups.find((g) => g.runId === "r-fu");
+  assert.equal(origGroup.status, "completed", "original completed run stays completed during/after followup");
+  assert.equal(fuGroup.status, "completed");
+  assert.equal(fuGroup.finalText, "followup answer text");
+  assert.equal(fuGroup.promptText, "explain line 42");
+  assert.equal(fuGroup.tokens, 512);
+  assert.equal(fuGroup.stages[0].experts[0].steps, 3);
+
+  let handler;
+  const ctx = {
+    inject(_deps, mount) {
+      mount({
+        effect: (fn) => fn(),
+        connection: { requestRejection() { return undefined; } },
+        webServer: { register(route) { handler = route.handler; return () => {}; } },
+      });
+    },
+    get: () => undefined,
+  };
+  registerExpertPanelHttp(ctx, {
+    config: { maxStepsPerExpert: 30 },
+    expertChildren: children,
+    manualControllers: new Map(),
+    runs,
+  });
+  let status;
+  let snapshot;
+  await handler(
+    { url: "/expert-panel/api/state", method: "GET", headers: {} },
+    { writeHead(code) { status = code; }, end(raw) { snapshot = JSON.parse(raw); } },
+  );
+  assert.equal(status, 200);
+  const origRow = snapshot.runs.find((r) => r.childId === "c-orig");
+  assert.equal(origRow.activity, "completed", "snapshot must not flip completed original child to running");
+  assert.equal(origRow.responsePreview, "original verdict text", "original verdict preview is preserved");
+});
+
+test("POST /api/stop with both {childId, sessionId} during active followup leaves completed parent meta intact", async () => {
+  const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
+  let handler;
+  const interruptedIds = [];
+  const parentMeta = {
+    runId: "r-orig",
+    parentId: "sess-1",
+    childId: "c-shared",
+    roleTag: "final",
+    expertLabel: "Arbiter",
+    status: "completed",
+    finalResponsePreview: "original verdict",
+    activeFollowup: {
+      runId: "r-fu",
+      childId: "c-shared",
+      roleTag: "followup",
+      status: "running",
+      userStopped: false,
+    },
+  };
+  const children = new Map([["c-shared", parentMeta]]);
+  const ctx = {
+    subagents: {
+      interrupt: (cid) => interruptedIds.push(cid),
+      manager: { resident: new Map() },
+    },
+    inject(_deps, mount) {
+      mount({
+        effect: (fn) => fn(),
+        connection: { requestRejection() { return undefined; } },
+        webServer: { register(route) { handler = route.handler; return () => {}; } },
+      });
+    },
+    get(name) {
+      if (name === "agents") {
+        // Live child stays 'running' synchronously while cancel unwinds
+        return { get: (id) => ({ id, status: "running" }), roots: () => [] };
+      }
+      return undefined;
+    },
+  };
+  registerExpertPanelHttp(ctx, {
+    config: {},
+    expertChildren: children,
+    manualControllers: new Map(),
+    runs: new Map(),
+  });
+  let status;
+  await handler(
+    {
+      url: "/expert-panel/api/stop",
+      method: "POST",
+      headers: {},
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify({ childId: "c-shared", sessionId: "sess-1" }));
+      },
+    },
+    { writeHead(code) { status = code; }, end() {} },
+  );
+  assert.equal(status, 200);
+  assert.deepEqual(interruptedIds, ["c-shared"], "interrupted exactly once, not twice");
+  assert.equal(parentMeta.activeFollowup.status, "interrupted");
+  assert.equal(parentMeta.activeFollowup.userStopped, true);
+  assert.equal(parentMeta.status, "completed", "completed parent expert meta must remain completed");
+  assert.notEqual(parentMeta.userStopped, true, "completed parent expert meta must not be marked userStopped");
+});
+
+test("stopping mid-pipeline prevents Stage 2/3 from spawning and reports interrupted status", async () => {
+  const { ctx, state, rootAgent } = makeContext();
+  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+  const spawnedStages = [];
+  const ac = new AbortController();
+  ctx.subagents.startActivation = async (spec) => {
+    spawnedStages.push(spec.label);
+    const childAgent = {
+      id: spec.childId,
+      session: { id: spec.childId, seq: 0, snapshotEvents: () => [] },
+      inbox: { append() {} },
+      ctx: { effect: (f) => { f(); return () => {}; }, tools: { restrict: () => () => {} }, systemPrompt: { section: () => () => {} }, on: () => () => {} },
+    };
+    ctx.emit("agent/created", { agent: childAgent });
+    // Simulate user stopping during Stage 1
+    ac.abort(new Error("user stopped"));
+    return { childId: spec.childId, result: Promise.resolve({ stopReason: "aborted", output: [{ type: "text", text: "partial" }] }) };
+  };
+  applyPlugin(
+    ctx,
+    Config({
+      ...baseConfig,
+      enableArbiter: true,
+      panelists: [{ label: "Alpha", provider: "fake", model: "fake/alpha" }],
+      reviewer: { label: "Reviewer", provider: "fake", model: "fake/reviewer" },
+      finalExpert: { label: "Arbiter", provider: "fake", model: "fake/arbiter" },
+    }),
+  );
+  await state.tool.execute(
+    { category: "stuck_bug", problem_summary: "stop mid-run", attempted_steps: "none" },
+    { agent: rootAgent, signal: ac.signal },
+  );
+  assert.equal(spawnedStages.length, 1, `Stage 2/3 must NOT spawn after stop, saw: ${spawnedStages.join(", ")}`);
+
+  // Also verify buildRunGroups marks mid-pipeline stop (Stage 1 done, Stage 2 interrupted) as interrupted
+  const runs = new Map([
+    ["r-mid", { runId: "r-mid", parentId: "s1", tier: "review", status: "interrupted", startedAt: 1000, experts: ["Alpha"], childIds: ["c1", "c2"] }],
+  ]);
+  const children = new Map([
+    ["c1", { runId: "r-mid", childId: "c1", roleTag: "panel", expertLabel: "Alpha", status: "completed", liveSteps: 5, maxSteps: 30 }],
+    ["c2", { runId: "r-mid", childId: "c2", roleTag: "review", expertLabel: "Reviewer", status: "interrupted", liveSteps: 2, maxSteps: 30 }],
+  ]);
+  const group = buildRunGroups(runs, children, { maxStepsPerExpert: 30 })[0];
+  assert.equal(group.status, "interrupted", "mid-pipeline stop must report interrupted, not completed");
+});
+
+
+

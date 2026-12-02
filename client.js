@@ -357,30 +357,66 @@ window.__ModuleLoader__.load({
       return 'muted';
     }
 
+    const memoize = typeof React.memo === 'function' ? React.memo : (fn) => fn;
+
+    let reducedMotionMedia = null;
+    let reducedMotionValue = false;
+    const reducedMotionListeners = new Set();
+    let reducedMotionBound = false;
+
+    function ensureReducedMotion() {
+      if (reducedMotionBound) return;
+      reducedMotionBound = true;
+      try {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+        reducedMotionMedia = window.matchMedia('(prefers-reduced-motion: reduce)');
+        reducedMotionValue = Boolean(reducedMotionMedia.matches);
+        const onChange = () => {
+          reducedMotionValue = Boolean(reducedMotionMedia?.matches);
+          for (const listener of [...reducedMotionListeners]) {
+            try {
+              listener(reducedMotionValue);
+            } catch {
+              /* ignore */
+            }
+          }
+        };
+        if (typeof reducedMotionMedia.addEventListener === 'function') reducedMotionMedia.addEventListener('change', onChange);
+        else if (typeof reducedMotionMedia.addListener === 'function') reducedMotionMedia.addListener(onChange);
+      } catch {
+        reducedMotionValue = false;
+      }
+    }
+
     function useReducedMotion() {
       const [reduced, setReduced] = React.useState(() => {
-        try {
-          return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        } catch {
-          return false;
-        }
+        ensureReducedMotion();
+        return reducedMotionValue;
       });
       React.useEffect(() => {
-        let media;
-        try {
-          media = window.matchMedia('(prefers-reduced-motion: reduce)');
-        } catch {
-          return undefined;
-        }
-        const onChange = () => setReduced(media.matches);
-        if (typeof media.addEventListener === 'function') media.addEventListener('change', onChange);
-        else if (typeof media.addListener === 'function') media.addListener(onChange);
+        ensureReducedMotion();
+        setReduced(reducedMotionValue);
+        reducedMotionListeners.add(setReduced);
         return () => {
-          if (typeof media.removeEventListener === 'function') media.removeEventListener('change', onChange);
-          else if (typeof media.removeListener === 'function') media.removeListener(onChange);
+          reducedMotionListeners.delete(setReduced);
         };
       }, []);
       return reduced;
+    }
+
+    function smoothScrollTo(el, reduced, block = 'start') {
+      if (!el || typeof el.scrollIntoView !== 'function') return;
+      try {
+        el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block });
+      } catch {
+        el.scrollIntoView();
+      }
+    }
+
+    function autoGrowTextarea(el, maxHeight = 160) {
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(maxHeight, Math.max(48, el.scrollHeight))}px`;
     }
 
     function useNow(intervalMs, enabled) {
@@ -394,56 +430,101 @@ window.__ModuleLoader__.load({
       return now;
     }
 
-    function AnimatedNumber({ value, format = (n) => String(Math.round(n)), duration = 420 }) {
+    function AnimatedNumber({ value, format = (n) => String(Math.round(n)), duration = 360 }) {
       const reduced = useReducedMotion();
-      const [display, setDisplay] = React.useState(Number(value) || 0);
-      const fromRef = React.useRef(Number(value) || 0);
+      const spanRef = React.useRef(null);
+      const currentRef = React.useRef(Number(value) || 0);
+      const formatRef = React.useRef(format);
+      formatRef.current = format;
       const rafRef = React.useRef(0);
 
       React.useEffect(() => {
         const target = Number(value) || 0;
-        if (reduced || !Number.isFinite(target)) {
-          fromRef.current = target;
-          setDisplay(target);
+        const el = spanRef.current;
+        if (!el) {
+          currentRef.current = target;
           return undefined;
         }
-        const from = fromRef.current;
-        if (from === target) return undefined;
-        const started = performance.now();
+        if (reduced || !Number.isFinite(target)) {
+          cancelAnimationFrame(rafRef.current);
+          currentRef.current = target;
+          el.textContent = formatRef.current(target);
+          return undefined;
+        }
+        const from = currentRef.current;
+        if (from === target) {
+          el.textContent = formatRef.current(target);
+          return undefined;
+        }
+        cancelAnimationFrame(rafRef.current);
+        let started = 0;
+        const safeDuration = Math.max(1, Number(duration) || 360);
         const tick = (now) => {
-          const progress = Math.min(1, (now - started) / duration);
+          if (!started) started = now;
+          const progress = Math.max(0, Math.min(1, (now - started) / safeDuration));
           const eased = 1 - Math.pow(1 - progress, 3);
           const next = from + (target - from) * eased;
-          setDisplay(next);
-          if (progress < 1) rafRef.current = requestAnimationFrame(tick);
-          else fromRef.current = target;
+          currentRef.current = next;
+          if (spanRef.current) spanRef.current.textContent = formatRef.current(next);
+          if (progress < 1) {
+            rafRef.current = requestAnimationFrame(tick);
+          } else {
+            currentRef.current = target;
+            if (spanRef.current) spanRef.current.textContent = formatRef.current(target);
+          }
         };
         rafRef.current = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(rafRef.current);
       }, [value, duration, reduced]);
 
-      return h('span', { className: 'ep-num' }, format(display));
+      return h('span', { ref: spanRef, className: 'ep-num' }, format(currentRef.current));
     }
 
     function useToast() {
       const [toast, setToast] = React.useState(null);
       const timerRef = React.useRef(0);
       const leaveRef = React.useRef(0);
+      const leavingRef = React.useRef(false);
+      const remainingRef = React.useRef(3600);
+      const startedRef = React.useRef(0);
 
       const dismiss = React.useCallback(() => {
+        leavingRef.current = true;
+        clearTimeout(timerRef.current);
+        timerRef.current = 0;
         setToast((current) => (current ? { ...current, leaving: true } : null));
         clearTimeout(leaveRef.current);
-        leaveRef.current = setTimeout(() => setToast(null), 180);
+        leaveRef.current = setTimeout(() => {
+          leavingRef.current = false;
+          setToast(null);
+        }, 170);
       }, []);
+
+      const pause = React.useCallback(() => {
+        if (!timerRef.current || leavingRef.current) return;
+        clearTimeout(timerRef.current);
+        timerRef.current = 0;
+        const elapsed = Date.now() - startedRef.current;
+        remainingRef.current = Math.max(800, remainingRef.current - elapsed);
+      }, []);
+
+      const resume = React.useCallback(() => {
+        if (timerRef.current || leavingRef.current) return;
+        startedRef.current = Date.now();
+        timerRef.current = setTimeout(dismiss, remainingRef.current);
+      }, [dismiss]);
 
       const show = React.useCallback(
         (text, tone = 'info') => {
           const message = String(text || '').trim();
           if (!message) return;
+          leavingRef.current = false;
           clearTimeout(timerRef.current);
           clearTimeout(leaveRef.current);
+          remainingRef.current = tone === 'error' ? 5000 : 3600;
+          startedRef.current = Date.now();
           setToast({ id: Date.now(), text: message, tone, leaving: false });
-          timerRef.current = setTimeout(dismiss, 3800);
+          timerRef.current = setTimeout(dismiss, remainingRef.current);
         },
         [dismiss],
       );
@@ -456,7 +537,7 @@ window.__ModuleLoader__.load({
         [],
       );
 
-      return { toast, show, dismiss };
+      return { toast, show, dismiss, pause, resume };
     }
 
     async function copyText(text) {
@@ -500,6 +581,7 @@ window.__ModuleLoader__.load({
       chevron: { paths: ['M6 9l6 6 6-6'] },
       chevronRight: { paths: ['M9 6l6 6-6 6'] },
       arrowLeft: { paths: ['M19 12H5', 'M11 18l-6-6 6-6'] },
+      arrowUp: { paths: ['M12 19V5', 'M6 11l6-6 6 6'] },
       copy: { paths: ['M8 8h10v12H8z', 'M6 16H4V4h12v2'] },
       external: { paths: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4'] },
       message: { paths: ['M4 5h16v11H9l-5 4V5z'] },
@@ -549,7 +631,7 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'ep-spin', style: { width: size, height: size }, 'aria-hidden': true });
     }
 
-    function Button({ children, variant = 'secondary', size = 'md', icon, loading, disabled, onClick, title, className, type = 'button', ariaLabel, ariaPressed }) {
+    function Button({ children, variant = 'secondary', size = 'md', icon, iconClassName, loading, disabled, onClick, title, className, type = 'button', ariaLabel, ariaPressed, ariaExpanded }) {
       const classes = ['ep-btn', `ep-btn-${variant}`, `ep-btn-${size}`, className].filter(Boolean).join(' ');
       return h(
         'button',
@@ -561,10 +643,59 @@ window.__ModuleLoader__.load({
           title,
           'aria-label': ariaLabel,
           'aria-pressed': ariaPressed,
+          'aria-expanded': ariaExpanded,
           'aria-busy': loading ? true : undefined,
         },
-        loading ? h(Spinner, { size: size === 'sm' ? 12 : 14 }) : icon ? h(Icon, { name: icon, size: size === 'sm' ? 14 : 15 }) : null,
+        loading ? h(Spinner, { size: size === 'sm' ? 12 : 14 }) : icon ? h(Icon, { name: icon, size: size === 'sm' ? 14 : 15, className: iconClassName }) : null,
         children ? h('span', { className: 'ep-btn-label' }, children) : null,
+      );
+    }
+
+    function CopyButton({ text, label = '复制', copiedLabel = '已复制', variant = 'ghost', size = 'sm', toast, toastMessage, className, title }) {
+      const [copied, setCopied] = React.useState(false);
+      const timerRef = React.useRef(0);
+      const mountedRef = React.useRef(true);
+
+      React.useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+          mountedRef.current = false;
+          clearTimeout(timerRef.current);
+        };
+      }, []);
+
+      const onClick = async () => {
+        const ok = await copyText(text);
+        if (!mountedRef.current) return;
+        if (ok) {
+          setCopied(true);
+          clearTimeout(timerRef.current);
+          timerRef.current = setTimeout(() => {
+            if (mountedRef.current) setCopied(false);
+          }, 1600);
+          if (toastMessage && toast) toast.show(toastMessage, 'ok');
+        } else if (toast) {
+          toast.show('复制失败，请手动选择文本', 'warn');
+        }
+      };
+
+      const iconSize = size === 'sm' ? 14 : 15;
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: ['ep-btn', `ep-btn-${variant}`, `ep-btn-${size}`, 'ep-copy-btn', copied ? 'ep-copy-btn-ok' : '', className].filter(Boolean).join(' '),
+          onClick,
+          title: title || (copied ? copiedLabel : label),
+          'aria-label': copied ? copiedLabel : label,
+        },
+        h(
+          'span',
+          { className: `ep-morph-icon${copied ? ' ep-morph-icon-done' : ''}`, style: { width: iconSize, height: iconSize }, 'aria-hidden': true },
+          h(Icon, { name: 'copy', size: iconSize, className: 'ep-morph-a' }),
+          h(Icon, { name: 'check', size: iconSize, className: 'ep-morph-b' }),
+        ),
+        h('span', { className: 'ep-btn-label' }, copied ? copiedLabel : label),
       );
     }
 
@@ -584,12 +715,14 @@ window.__ModuleLoader__.load({
     }
 
     function Switch({ checked, onChange, label, description, disabled }) {
+      const id = React.useId();
       return h(
         'div',
         { className: `ep-switch-row${disabled ? ' ep-switch-row-disabled' : ''}` },
         h(
           'button',
           {
+            id,
             type: 'button',
             role: 'switch',
             'aria-checked': checked,
@@ -603,51 +736,130 @@ window.__ModuleLoader__.load({
           h('span', { className: 'ep-switch-thumb' }),
         ),
         h(
-          'div',
-          { className: 'ep-switch-copy' },
+          'label',
+          { htmlFor: id, className: 'ep-switch-copy' },
           h('span', { className: 'ep-switch-label' }, label),
           description ? h('span', { className: 'ep-switch-desc' }, description) : null,
         ),
       );
     }
 
-    function Collapse({ open, children, className }) {
+    function Collapse({ open, children, className, lazy = false }) {
+      const reduced = useReducedMotion();
+      const [mounted, setMounted] = React.useState(!lazy || open);
+      const mountedRef = React.useRef(!lazy || open);
+      const [shown, setShown] = React.useState(open);
+      const [hidden, setHidden] = React.useState(!open);
+
+      React.useEffect(() => {
+        if (open) {
+          setHidden(false);
+          if (!mountedRef.current) {
+            mountedRef.current = true;
+            setMounted(true);
+            if (reduced) {
+              setShown(true);
+              return undefined;
+            }
+            let raf1 = 0;
+            let raf2 = 0;
+            raf1 = requestAnimationFrame(() => {
+              raf2 = requestAnimationFrame(() => setShown(true));
+            });
+            return () => {
+              cancelAnimationFrame(raf1);
+              cancelAnimationFrame(raf2);
+            };
+          }
+          setShown(true);
+          return undefined;
+        }
+        setShown(false);
+        if (reduced) {
+          setHidden(true);
+          if (lazy) {
+            mountedRef.current = false;
+            setMounted(false);
+          }
+          return undefined;
+        }
+        const timer = setTimeout(() => {
+          setHidden(true);
+          if (lazy) {
+            mountedRef.current = false;
+            setMounted(false);
+          }
+        }, 250);
+        return () => clearTimeout(timer);
+      }, [open, reduced, lazy]);
+
       return h(
         'div',
-        { className: ['ep-collapse', open ? 'ep-collapse-open' : '', className].filter(Boolean).join(' '), 'aria-hidden': open ? undefined : true },
-        h('div', { className: 'ep-collapse-inner' }, children),
+        {
+          className: ['ep-collapse', shown ? 'ep-collapse-open' : '', hidden ? 'ep-collapse-settled' : '', className].filter(Boolean).join(' '),
+          'aria-hidden': open ? undefined : true,
+        },
+        h('div', { className: 'ep-collapse-inner' }, mounted ? children : null),
       );
+    }
+
+    function handleTablistKeyDown(event, items, currentId, onChange) {
+      if (!Array.isArray(items) || items.length < 2) return;
+      const index = items.findIndex((item) => item.id === currentId);
+      if (index < 0) return;
+      let nextIndex = -1;
+      if (event.key === 'ArrowRight') nextIndex = (index + 1) % items.length;
+      else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + items.length) % items.length;
+      else if (event.key === 'Home') nextIndex = 0;
+      else if (event.key === 'End') nextIndex = items.length - 1;
+      if (nextIndex < 0 || nextIndex === index) return;
+      event.preventDefault();
+      onChange(items[nextIndex].id);
+      const container = event.currentTarget.parentElement;
+      const nextBtn = container?.querySelectorAll('[role="tab"]')?.[nextIndex];
+      try {
+        nextBtn?.focus();
+      } catch {
+        /* ignore */
+      }
     }
 
     function SegmentedControl({ items, value, onChange, ariaLabel, variant = 'default', className }) {
       const ref = React.useRef(null);
-      const [indicator, setIndicator] = React.useState({ left: 0, width: 0 });
+      const [clip, setClip] = React.useState({ ready: false, animate: false, left: 0, right: 0, visible: false });
+      const measuredOnceRef = React.useRef(false);
 
-      const measure = React.useCallback(() => {
+      const measure = React.useCallback((allowAnimate) => {
         const root = ref.current;
         if (!root) return;
         const active = root.querySelector('[data-active="true"]');
-        if (!active) return;
-        setIndicator({ left: active.offsetLeft, width: active.offsetWidth });
+        if (!active || active.offsetWidth <= 0) return;
+        const trackWidth = Math.max(0, root.clientWidth - 4);
+        const left = Math.max(0, active.offsetLeft - 2);
+        const right = Math.max(0, trackWidth - (left + active.offsetWidth));
+        const animate = Boolean(allowAnimate && measuredOnceRef.current);
+        measuredOnceRef.current = true;
+        setClip({ ready: true, animate, left, right, visible: true });
       }, []);
 
       React.useLayoutEffect(() => {
-        measure();
+        measure(true);
+        const onResize = () => measure(false);
         let observer;
         try {
-          observer = new ResizeObserver(measure);
+          observer = new ResizeObserver(onResize);
           if (ref.current) observer.observe(ref.current);
         } catch {
           observer = undefined;
         }
-        window.addEventListener('resize', measure);
+        window.addEventListener('resize', onResize);
         return () => {
           try {
             observer?.disconnect();
           } catch {
             /* ignore */
           }
-          window.removeEventListener('resize', measure);
+          window.removeEventListener('resize', onResize);
         };
       }, [measure, value, items.length]);
 
@@ -655,49 +867,104 @@ window.__ModuleLoader__.load({
         'div',
         { className: ['ep-seg', `ep-seg-${variant}`, className].filter(Boolean).join(' '), role: 'tablist', 'aria-label': ariaLabel, ref },
         h('span', {
-          className: 'ep-seg-indicator',
-          style: { transform: `translateX(${indicator.left}px)`, width: indicator.width, opacity: indicator.width ? 1 : 0 },
+          className: `ep-seg-indicator${clip.animate ? ' ep-seg-indicator-anim' : ''}`,
+          style: {
+            clipPath: clip.ready ? `inset(0px ${clip.right}px 0px ${clip.left}px round 7px)` : 'inset(0px 100% 0px 0px round 7px)',
+            opacity: clip.visible ? 1 : 0,
+          },
           'aria-hidden': true,
         }),
-        ...items.map((item) =>
-          h(
+        ...items.map((item) => {
+          const active = value === item.id;
+          return h(
             'button',
             {
               key: item.id,
               type: 'button',
               role: 'tab',
-              'aria-selected': value === item.id,
-              'data-active': value === item.id,
-              className: `ep-seg-btn${value === item.id ? ' ep-seg-btn-active' : ''}`,
+              tabIndex: active ? 0 : -1,
+              'aria-selected': active,
+              'data-active': active,
+              className: `ep-seg-btn${active ? ' ep-seg-btn-active' : ''}`,
               onClick: () => onChange(item.id),
+              onKeyDown: (event) => handleTablistKeyDown(event, items, value, onChange),
             },
             item.label,
             item.badge ? h('span', { className: 'ep-seg-badge' }, item.badge) : null,
             item.dot ? h('span', { className: 'ep-seg-dot', 'aria-hidden': true }) : null,
-          ),
-        ),
+          );
+        }),
       );
     }
 
     function FilterTabs({ items, value, onChange, ariaLabel }) {
+      const ref = React.useRef(null);
+      const measuredOnceRef = React.useRef(false);
+      const [ink, setInk] = React.useState({ ready: false, left: 0, right: 0, visible: false, animate: false });
+
+      const measure = React.useCallback((allowAnimate) => {
+        const root = ref.current;
+        if (!root) return;
+        const active = root.querySelector('[data-active="true"]');
+        if (!active || active.offsetWidth <= 0) return;
+        const left = Math.max(0, active.offsetLeft);
+        const right = Math.max(0, root.clientWidth - (left + active.offsetWidth));
+        const animate = Boolean(allowAnimate && measuredOnceRef.current);
+        measuredOnceRef.current = true;
+        setInk({ ready: true, left, right, visible: true, animate });
+      }, []);
+
+      React.useLayoutEffect(() => {
+        measure(true);
+        const onResize = () => measure(false);
+        let observer;
+        try {
+          observer = new ResizeObserver(onResize);
+          if (ref.current) observer.observe(ref.current);
+        } catch {
+          observer = undefined;
+        }
+        window.addEventListener('resize', onResize);
+        return () => {
+          try {
+            observer?.disconnect();
+          } catch {
+            /* ignore */
+          }
+          window.removeEventListener('resize', onResize);
+        };
+      }, [measure, value, items.length]);
+
       return h(
         'div',
-        { className: 'ep-filter', role: 'tablist', 'aria-label': ariaLabel },
-        ...items.map((item) =>
-          h(
+        { className: 'ep-filter', role: 'tablist', 'aria-label': ariaLabel, ref },
+        h('span', {
+          className: `ep-filter-ink${ink.animate ? ' ep-filter-ink-anim' : ''}`,
+          style: {
+            clipPath: ink.ready ? `inset(0px ${ink.right}px 0px ${ink.left}px round 999px)` : 'inset(0px 100% 0px 0px round 999px)',
+            opacity: ink.visible ? 1 : 0,
+          },
+          'aria-hidden': true,
+        }),
+        ...items.map((item) => {
+          const active = value === item.id;
+          return h(
             'button',
             {
               key: item.id,
               type: 'button',
               role: 'tab',
-              'aria-selected': value === item.id,
-              className: `ep-filter-btn${value === item.id ? ' ep-filter-btn-active' : ''}`,
+              tabIndex: active ? 0 : -1,
+              'aria-selected': active,
+              'data-active': active,
+              className: `ep-filter-btn${active ? ' ep-filter-btn-active' : ''}`,
               onClick: () => onChange(item.id),
+              onKeyDown: (event) => handleTablistKeyDown(event, items, value, onChange),
             },
             item.label,
             item.count !== undefined ? h('span', { className: 'ep-filter-count' }, item.count) : null,
-          ),
-        ),
+          );
+        }),
       );
     }
 
@@ -717,66 +984,115 @@ window.__ModuleLoader__.load({
     function ConfirmButton({ label, confirmLabel = '确认收尾', onConfirm, busy, icon = 'stop', size = 'sm', title }) {
       const [armed, setArmed] = React.useState(false);
       const timerRef = React.useRef(0);
-      const confirmRef = React.useRef(null);
+      const wrapRef = React.useRef(null);
+      const triggerRef = React.useRef(null);
+      const cancelRef = React.useRef(null);
+      const restoreFocusRef = React.useRef(false);
 
-      const disarm = React.useCallback(() => {
+      const disarm = React.useCallback((restoreFocus = false) => {
         clearTimeout(timerRef.current);
+        restoreFocusRef.current = restoreFocus;
         setArmed(false);
       }, []);
 
       React.useEffect(() => {
-        if (!armed) return undefined;
-        timerRef.current = setTimeout(() => setArmed(false), 4200);
+        if (!armed) {
+          if (restoreFocusRef.current) {
+            restoreFocusRef.current = false;
+            try {
+              triggerRef.current?.focus();
+            } catch {
+              /* ignore */
+            }
+          }
+          return undefined;
+        }
+        timerRef.current = setTimeout(() => {
+          const hadFocus = Boolean(wrapRef.current && wrapRef.current.contains(document.activeElement));
+          disarm(hadFocus);
+        }, 4200);
         const onKey = (event) => {
-          if (event.key === 'Escape') setArmed(false);
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            disarm(true);
+          }
         };
-        document.addEventListener('keydown', onKey);
+        const onOutsideClick = (event) => {
+          if (wrapRef.current && !wrapRef.current.contains(event.target)) disarm(false);
+        };
+        document.addEventListener('keydown', onKey, true);
+        const attachTimer = setTimeout(() => {
+          document.addEventListener('click', onOutsideClick);
+        }, 0);
         const focusTimer = setTimeout(() => {
           try {
-            confirmRef.current?.focus();
+            cancelRef.current?.focus();
           } catch {
             /* ignore */
           }
         }, 20);
         return () => {
           clearTimeout(timerRef.current);
+          clearTimeout(attachTimer);
           clearTimeout(focusTimer);
-          document.removeEventListener('keydown', onKey);
+          document.removeEventListener('keydown', onKey, true);
+          document.removeEventListener('click', onOutsideClick);
         };
-      }, [armed]);
+      }, [armed, disarm]);
 
       if (!armed) {
-        return h(Button, {
-          variant: 'danger',
-          size,
-          icon,
-          onClick: () => setArmed(true),
-          disabled: busy,
-          title,
-          children: label,
-        });
+        return h(
+          'button',
+          {
+            ref: triggerRef,
+            type: 'button',
+            className: `ep-btn ep-btn-danger ep-btn-${size}`,
+            onClick: () => setArmed(true),
+            disabled: busy,
+            title,
+            'aria-busy': busy ? true : undefined,
+          },
+          busy ? h(Spinner, { size: size === 'sm' ? 12 : 14 }) : icon ? h(Icon, { name: icon, size: size === 'sm' ? 14 : 15 }) : null,
+          h('span', { className: 'ep-btn-label' }, busy ? '收尾中…' : label),
+        );
       }
 
       return h(
         'span',
-        { className: 'ep-confirm-wrap' },
+        { ref: wrapRef, className: 'ep-confirm-wrap', role: 'group', 'aria-label': confirmLabel },
         h('span', { className: 'ep-confirm-copy' }, confirmLabel),
-        h('button', { ref: confirmRef, type: 'button', className: 'ep-btn ep-btn-danger ep-btn-sm', onClick: () => { disarm(); onConfirm(); }, disabled: busy }, busy ? h(Spinner, { size: 12 }) : h(Icon, { name: 'check', size: 14 }), h('span', null, '确认')),
-        h('button', { type: 'button', className: 'ep-btn ep-btn-ghost ep-btn-sm', onClick: disarm }, '取消'),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'ep-btn ep-btn-danger-solid ep-btn-sm',
+            onClick: () => {
+              disarm(false);
+              onConfirm();
+            },
+            disabled: busy,
+          },
+          busy ? h(Spinner, { size: 12 }) : h(Icon, { name: 'check', size: 14 }),
+          h('span', null, '确认'),
+        ),
+        h('button', { ref: cancelRef, type: 'button', className: 'ep-btn ep-btn-ghost ep-btn-sm', onClick: () => disarm(true) }, '取消'),
+        h('span', { className: 'ep-confirm-timer', 'aria-hidden': true }),
       );
     }
 
     function SaveStatusPill({ state, onRetry }) {
-      if (!state || state.status === 'idle') {
-        return h('span', { className: 'ep-save-pill ep-save-idle' }, h(Icon, { name: 'check', size: 12 }), '改动会自动保存');
+      const status = state?.status || 'idle';
+      if (status === 'idle') {
+        return h('span', { key: 'idle', className: 'ep-save-pill ep-save-idle' }, '改动自动保存');
       }
-      if (state.status === 'saving') {
-        return h('span', { className: 'ep-save-pill ep-save-saving', role: 'status' }, h(Spinner, { size: 12 }), '正在同步到宿主…');
+      if (status === 'saving') {
+        return h('span', { key: 'saving', className: 'ep-save-pill ep-save-saving ep-pill-swap', role: 'status', 'aria-live': 'polite' }, h(Spinner, { size: 12 }), '正在同步…');
       }
-      if (state.status === 'error') {
+      if (status === 'error') {
         return h(
           'span',
-          { className: 'ep-save-pill ep-save-error', role: 'status' },
+          { key: `error-${state.at || 0}`, className: 'ep-save-pill ep-save-error ep-nudge', role: 'status', 'aria-live': 'polite' },
           h(Icon, { name: 'alert', size: 12 }),
           h('span', { title: state.error }, '同步失败'),
           h('button', { type: 'button', className: 'ep-save-retry', onClick: onRetry }, '重试'),
@@ -784,19 +1100,28 @@ window.__ModuleLoader__.load({
       }
       return h(
         'span',
-        { className: 'ep-save-pill ep-save-ok', role: 'status' },
-        h(Icon, { name: 'check', size: 12 }),
-        `已自动同步${state.at ? ` · ${formatClock(state.at)}` : ''}`,
+        { key: `saved-${state.at || 0}`, className: 'ep-save-pill ep-save-ok ep-pill-swap', role: 'status', 'aria-live': 'polite' },
+        h(Icon, { name: 'check', size: 12, className: 'ep-pop-in' }),
+        `已同步${state.at ? ` · ${formatClock(state.at)}` : ''}`,
       );
     }
 
-    function Toast({ toast, onDismiss }) {
+    function Toast({ toast, onDismiss, onPause, onResume }) {
       if (!toast) return null;
       const tone = toast.tone || 'info';
       const icon = tone === 'error' || tone === 'warn' ? 'alert' : tone === 'ok' ? 'check' : 'spark';
       return h(
         'div',
-        { className: `ep-toast ep-toast-${tone}${toast.leaving ? ' ep-toast-out' : ''}`, role: 'status', 'aria-live': 'polite' },
+        {
+          key: toast.id,
+          className: `ep-toast ep-toast-${tone}${toast.leaving ? ' ep-toast-out' : ''}`,
+          role: 'status',
+          'aria-live': 'polite',
+          onMouseEnter: onPause,
+          onMouseLeave: onResume,
+          onFocus: onPause,
+          onBlur: onResume,
+        },
         h(Icon, { name: icon, size: 15 }),
         h('span', { className: 'ep-toast-text' }, toast.text),
         h(IconButton, { icon: 'x', label: '关闭提示', onClick: onDismiss, size: 13 }),
@@ -804,13 +1129,17 @@ window.__ModuleLoader__.load({
     }
 
     function ConnectionBanner({ status, error, onRetry }) {
-      if (status !== 'offline') return null;
+      const offline = status === 'offline';
       return h(
-        'div',
-        { className: 'ep-connection', role: 'status' },
-        h(Icon, { name: 'alert', size: 15 }),
-        h('div', { className: 'ep-connection-copy' }, h('strong', null, '未连接到 DSH 宿主'), h('span', null, error || '暂时无法读取评审进度或同步设置，请确认宿主服务运行中。')),
-        h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: onRetry, children: '重新连接' }),
+        Collapse,
+        { open: offline },
+        h(
+          'div',
+          { className: 'ep-connection', role: 'status' },
+          h(Icon, { name: 'alert', size: 15 }),
+          h('div', { className: 'ep-connection-copy' }, h('strong', null, '未连接到 DSH 宿主'), h('span', null, error || '暂时无法读取评审进度或同步设置，请确认宿主服务运行中。')),
+          h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: onRetry, children: '重新连接' }),
+        ),
       );
     }
 
@@ -832,7 +1161,8 @@ window.__ModuleLoader__.load({
         ...Array.from({ length: lines }, (_, index) => h('span', { key: index, className: `ep-skeleton-line ep-skeleton-line-${(index % 3) + 1}` })),
       );
     }
-    function Meter({ label, value, max, marker, locked, tone, formatValue, hint, lockLabel = '已锁定' }) {
+
+    function Meter({ label, value, max, marker, locked, tone, formatValue, hint, lockLabel = '已锁工具' }) {
       const safeMax = Number(max) > 0 ? Number(max) : 1;
       const safeValue = Math.max(0, Number(value) || 0);
       const ratio = Math.min(1, safeValue / safeMax);
@@ -882,16 +1212,18 @@ window.__ModuleLoader__.load({
           const stateText = STATUS_TEXT[state] || state;
           const node =
             state === 'done'
-              ? h(Icon, { name: 'check', size: 13 })
+              ? h(Icon, { name: 'check', size: 13, className: 'ep-pop-in' })
               : state === 'failed' || state === 'error'
-                ? h(Icon, { name: 'x', size: 13 })
-                : state === 'degraded'
-                  ? h(Icon, { name: 'alert', size: 12 })
-                  : state === 'skipped'
-                    ? h('span', { className: 'ep-stage-dash' }, '—')
-                    : state === 'running'
-                      ? h('span', { className: 'ep-stage-pulse' })
-                      : h('span', null, spec ? spec.index : index + 1);
+                ? h(Icon, { name: 'x', size: 13, className: 'ep-pop-in' })
+                : state === 'interrupted'
+                  ? h(Icon, { name: 'stop', size: 10, className: 'ep-pop-in' })
+                  : state === 'degraded'
+                    ? h(Icon, { name: 'alert', size: 12, className: 'ep-pop-in' })
+                    : state === 'skipped'
+                      ? h('span', { className: 'ep-stage-dash' }, '—')
+                      : state === 'running'
+                        ? h('span', { className: 'ep-stage-pulse' })
+                        : h('span', null, spec ? spec.index : index + 1);
           return h(
             'div',
             {
@@ -911,8 +1243,14 @@ window.__ModuleLoader__.load({
                 { className: 'ep-stage-meta' },
                 h('span', { className: `ep-stage-state ep-tone-${statusTone(state)}` }, stateText),
                 stage.id === 'draft' && activeExperts.length > 0 ? h('span', null, ` · ${activeExperts.length} 位`) : null,
-                stage.id === 'draft' && failovers > 0 ? h('span', { className: 'ep-stage-failover' }, ` · ${failovers} 灾备`) : null,
-                stage.id !== 'draft' && experts.length > 0 ? h('span', { title: experts.map((e) => e.route).filter(Boolean).join('\n') }, ` · ${experts[0].label || '专家'}`) : null,
+                stage.id !== 'draft' && (activeExperts.length > 0 || experts.length > 0)
+                  ? (() => {
+                      const shown = activeExperts.length > 0 ? activeExperts : experts;
+                      const label = shown.length > 1 ? `${shown[0].label || '专家'} 等 ${shown.length} 位` : shown[0].label || '专家';
+                      return h('span', { title: shown.map((e) => e.route).filter(Boolean).join('\n') }, ` · ${label}`);
+                    })()
+                  : null,
+                failovers > 0 ? h('span', { className: 'ep-stage-failover' }, ` · ${failovers} 灾备`) : null,
                 stage.id === 'arbiter' && state === 'skipped' ? h('span', null, ' · 只跑前两轮') : null,
               ),
             ),
@@ -921,13 +1259,13 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function EmptyRoster({ hostCatalog, onConfigure, onReload, arbiterEnabled = true }) {
+    function EmptyRoster({ hostCatalog, onConfigure, onReload, arbiterEnabled = true, hasSwitchedTab = false }) {
       const modelCount = Array.isArray(hostCatalog.groups)
         ? hostCatalog.groups.reduce((acc, group) => acc + (Array.isArray(group.models) ? group.models.length : 0), 0)
         : 0;
       return h(
         'section',
-        { className: 'ep-empty-roster ep-rise' },
+        { className: `ep-empty-roster${hasSwitchedTab ? ' ep-view-from-left' : ' ep-rise'}` },
         h('div', { className: 'ep-empty-mark' }, h(Icon, { name: 'logo', size: 30 })),
         h('h2', { className: 'ep-empty-title' }, '先组一支能互相挑刺的队伍'),
         h(
@@ -995,49 +1333,49 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function EmptyHistory({ scope, hasSession, onFocusComposer, onCopyTrigger }) {
+    function EmptyHistory({ scope, otherCount = 0, onShowAll }) {
       return h(
         'section',
-        { className: 'ep-empty-history ep-rise' },
-        h('div', { className: 'ep-empty-history-icon' }, h(Icon, { name: 'layers', size: 22 })),
-        h('h3', null, scope === 'session' ? '当前会话还没有评审记录' : '还没有专家团评审记录'),
+        { className: 'ep-empty-history ep-content-in' },
+        h('div', { className: 'ep-empty-history-icon' }, h(Icon, { name: 'layers', size: 20 })),
+        h('h3', null, scope === 'session' ? '当前会话还没有评审记录' : '还没有评审记录'),
         h(
           'p',
           null,
           scope === 'session'
-            ? '在上方描述卡点发起第一次评审，或在对话里直接说「@专家 帮我看看」。'
-            : '遇到复杂排障或方案分歧时，随时在上方发起；结果会自动沉淀在这里。',
+            ? '在上方输入问题即可开始，或在对话里直接说「@专家 帮我看看」。'
+            : '遇到复杂排障或方案分歧时，随时在上方发起；结论会自动沉淀在这里。',
         ),
-        h(
-          'div',
-          { className: 'ep-empty-history-actions' },
-          h(Button, { variant: 'primary', size: 'sm', icon: 'play', onClick: onFocusComposer, children: '发起第一次评审' }),
-          h(Button, { variant: 'ghost', size: 'sm', icon: 'copy', onClick: onCopyTrigger, children: '复制 @专家 召唤语' }),
-        ),
+        scope === 'session' && otherCount > 0 && onShowAll
+          ? h(
+              'div',
+              { className: 'ep-empty-history-actions' },
+              h(Button, { variant: 'secondary', size: 'sm', icon: 'layers', onClick: onShowAll, children: `查看全部 ${otherCount} 条记录` }),
+            )
+          : null,
       );
     }
 
-    function RunStats({ groups, scope }) {
+    function RunStats({ groups }) {
       const stats = React.useMemo(() => {
         const list = Array.isArray(groups) ? groups : [];
         let steps = 0;
         let tokens = 0;
         let failovers = 0;
         for (const group of list) {
-          const seen = new Set();
-          for (const run of Array.isArray(group.runs) ? group.runs : []) {
-            if (seen.has(run.childId)) continue;
-            seen.add(run.childId);
-            steps += Number(run.steps) || 0;
-            tokens += Number(run.totalTokens) || 0;
-          }
-          if (Array.isArray(group.runs) && group.runs.length === 0) {
-            for (const stage of Array.isArray(group.stages) ? group.stages : []) {
-              for (const expert of Array.isArray(stage.experts) ? stage.experts : []) {
-                steps += Number(expert.steps) || 0;
-              }
+          let groupSteps = Number(group.steps) || 0;
+          let groupTokens = Number(group.tokens) || 0;
+          if (groupSteps === 0 && groupTokens === 0) {
+            const seen = new Set();
+            for (const run of Array.isArray(group.runs) ? group.runs : []) {
+              if (seen.has(run.childId)) continue;
+              seen.add(run.childId);
+              groupSteps += Number(run.steps) || 0;
+              groupTokens += Number(run.totalTokens) || 0;
             }
           }
+          steps += groupSteps;
+          tokens += groupTokens;
           failovers += Number(group.failoverCount) || 0;
         }
         return { count: list.length, steps, tokens, failovers };
@@ -1064,26 +1402,74 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ModelRow({ model, selected, order, disabled, onToggle }) {
-      return h(
-        'button',
-        {
-          type: 'button',
-          role: 'checkbox',
-          'aria-checked': selected,
-          'aria-disabled': disabled || undefined,
-          className: `ep-roster-row${selected ? ' ep-roster-row-on' : ''}${disabled ? ' ep-roster-row-disabled' : ''}`,
-          onClick: () => {
-            if (!disabled) onToggle(model);
-          },
-          title: disabled ? '至少保留 1 位取证专家' : selected ? '点击暂停该专家' : '点击启用该专家',
+    function ModelRow({ model, selected, order, selectedCount, disabled, onToggle, onPromote }) {
+      const [refused, setRefused] = React.useState(false);
+      const timerRef = React.useRef(0);
+      const rafRef = React.useRef(0);
+      React.useEffect(
+        () => () => {
+          cancelAnimationFrame(rafRef.current);
+          clearTimeout(timerRef.current);
         },
-        h('span', { className: 'ep-roster-check', 'aria-hidden': true }, selected ? h(Icon, { name: 'check', size: 12 }) : null),
-        h('span', { className: 'ep-roster-copy' },
-          h('span', { className: 'ep-roster-name' }, model.label),
-          h('span', { className: 'ep-roster-route' }, `${model.provider}/${model.model}`),
+        [],
+      );
+
+      const handleClick = () => {
+        if (disabled) {
+          setRefused(false);
+          cancelAnimationFrame(rafRef.current);
+          clearTimeout(timerRef.current);
+          rafRef.current = requestAnimationFrame(() => {
+            setRefused(true);
+            timerRef.current = setTimeout(() => setRefused(false), 360);
+          });
+          return;
+        }
+        onToggle(model);
+      };
+
+      const canPromote = selected && order > 0 && selectedCount > 1 && typeof onPromote === 'function';
+
+      return h(
+        'div',
+        { className: `ep-roster-item${selected ? ' ep-roster-item-on' : ''}${disabled ? ' ep-roster-item-disabled' : ''}${refused ? ' ep-nudge' : ''}` },
+        h(
+          'button',
+          {
+            type: 'button',
+            role: 'checkbox',
+            'aria-checked': selected,
+            'aria-disabled': disabled || undefined,
+            className: 'ep-roster-row',
+            onClick: handleClick,
+            title: disabled ? '至少保留 1 位取证专家' : selected ? '点击移出取证阵容' : '点击加入取证阵容',
+          },
+          h('span', { className: 'ep-roster-check', 'aria-hidden': true }, h(Icon, { name: 'check', size: 12, className: 'ep-roster-check-icon' })),
+          h(
+            'span',
+            { className: 'ep-roster-copy' },
+            h('span', { className: 'ep-roster-name' }, model.label),
+            h('span', { className: 'ep-roster-route' }, `${model.provider}/${model.model}`),
+          ),
+          selected
+            ? h(
+                'span',
+                { className: 'ep-roster-tail' },
+                disabled ? h('span', { className: `ep-roster-lock${refused ? ' ep-roster-lock-warn' : ''}` }, '至少保留 1 位') : null,
+                h('span', { key: order, className: 'ep-roster-order ep-pop-in', title: '顺序决定默认互审/终裁与灾备优先级' }, `#${order + 1}`),
+              )
+            : null,
         ),
-        selected ? h('span', { className: 'ep-roster-order', title: '顺序决定默认互审/终裁与灾备优先级' }, `#${order + 1}`) : disabled ? h('span', { className: 'ep-roster-lock' }, '至少保留 1 位') : null,
+        canPromote
+          ? h(IconButton, {
+              icon: 'arrowUp',
+              label: `将 ${model.label} 上移至 #${order}`,
+              title: `上移至 #${order}（提升默认互审/终裁与灾备优先级）`,
+              onClick: () => onPromote(model),
+              size: 13,
+              className: 'ep-roster-promote',
+            })
+          : null,
       );
     }
 
@@ -1129,6 +1515,16 @@ window.__ModuleLoader__.load({
         onSave({ ...cfg, panelists: current });
       };
 
+      const promote = (model) => {
+        const key = `${model.provider}/${model.model}`;
+        const current = Array.isArray(cfg.panelists) ? [...cfg.panelists] : [];
+        const index = current.findIndex((expert) => expertKey(expert) === key);
+        if (index <= 0) return;
+        const [item] = current.splice(index, 1);
+        current.splice(index - 1, 0, item);
+        onSave({ ...cfg, panelists: current });
+      };
+
       return h(
         'div',
         { className: 'ep-roster' },
@@ -1147,9 +1543,25 @@ window.__ModuleLoader__.load({
                   value: query,
                   placeholder: '搜索模型或 provider',
                   onChange: (event) => setQuery(event.target.value),
+                  onKeyDown: (event) => {
+                    if (event.key === 'Escape' && query) {
+                      event.preventDefault();
+                      setQuery('');
+                    }
+                  },
                   'aria-label': '搜索模型或 provider',
                 }),
-                query ? h(IconButton, { icon: 'x', label: '清除搜索', onClick: () => setQuery(''), size: 12 }) : null,
+                h(IconButton, {
+                  icon: 'x',
+                  label: '清除搜索',
+                  onClick: () => {
+                    setQuery('');
+                    searchRef?.current?.focus?.();
+                  },
+                  size: 12,
+                  className: `ep-search-clear${query ? ' ep-search-clear-on' : ''}`,
+                  disabled: !query,
+                }),
               )
             : null,
         ),
@@ -1175,7 +1587,7 @@ window.__ModuleLoader__.load({
                           const order = selectedKeys.indexOf(key);
                           const selected = order >= 0;
                           const disabled = selected && selectedCount <= 1;
-                          return h(ModelRow, { key, model, selected, order, disabled, onToggle: toggle });
+                          return h(ModelRow, { key, model, selected, order, selectedCount, disabled, onToggle: toggle, onPromote: promote });
                         }),
                       ),
                     ),
@@ -1189,7 +1601,7 @@ window.__ModuleLoader__.load({
                       })
                     : null,
                 ),
-        h('p', { className: 'ep-roster-note' }, '未勾选的模型不参与独立取证；互审与终裁仍使用各自指定的模型。至少保留 1 位取证专家。'),
+        h('p', { className: 'ep-roster-note' }, '未勾选的模型不参与独立取证；勾选多位时可点 ↑ 调整 #1 优先级。至少保留 1 位取证专家。'),
       );
     }
 
@@ -1198,6 +1610,8 @@ window.__ModuleLoader__.load({
       const isAuto = Boolean(allowAuto && (auto === true || (auto === undefined && firstPanelist && firstPanelist.provider && sameRoute(expert, firstPanelist))));
       const value = isAuto ? '' : route;
       const listed = modelOptions.some((model) => `${model.provider}/${model.model}` === route);
+      const catalogEmpty = modelGroups.length === 0 && !route;
+      const selectDisabled = Boolean(disabled || catalogEmpty);
       const efforts = React.useMemo(() => {
         const found = modelOptions.find((model) => `${model.provider}/${model.model}` === route);
         return found && found.reasoning && Array.isArray(found.reasoning.efforts) ? found.reasoning.efforts : [];
@@ -1228,7 +1642,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { className: `ep-role${disabled ? ' ep-role-disabled' : ''}` },
+        { className: `ep-role${selectDisabled ? ' ep-role-disabled' : ''}` },
         h(
           'div',
           { className: 'ep-role-head' },
@@ -1246,11 +1660,15 @@ window.__ModuleLoader__.load({
               {
                 className: 'ep-select',
                 value,
-                disabled,
+                disabled: selectDisabled,
                 'aria-label': title,
                 onChange: (event) => pick(event.target.value),
               },
-              allowAuto ? h('option', { value: '' }, autoLabel || '跟随第一位取证专家') : h('option', { value: '' }, emptyLabel || '不指定'),
+              catalogEmpty
+                ? h('option', { value: '' }, '等待宿主提供模型目录…')
+                : allowAuto
+                  ? h('option', { value: '' }, autoLabel || '跟随第一位取证专家')
+                  : h('option', { value: '' }, emptyLabel || '不指定'),
               route && !listed ? h('option', { value: route }, `${expert.label || route}（当前配置，宿主目录里没有）`) : null,
               ...modelGroups.map((group) =>
                 h(
@@ -1262,7 +1680,7 @@ window.__ModuleLoader__.load({
             ),
             h(Icon, { name: 'chevron', size: 14, className: 'ep-select-chevron' }),
           ),
-          efforts.length > 0 || (expert && expert.reasoningEffort)
+          !isAuto && (efforts.length > 0 || (expert && expert.reasoningEffort))
             ? h(
                 'div',
                 { className: 'ep-select-wrap ep-role-effort' },
@@ -1271,7 +1689,7 @@ window.__ModuleLoader__.load({
                   {
                     className: 'ep-select ep-select-sm',
                     value: expert?.reasoningEffort || '',
-                    disabled,
+                    disabled: selectDisabled,
                     'aria-label': `${title}推理档位`,
                     onChange: (event) => setEffort(event.target.value || undefined),
                   },
@@ -1336,11 +1754,13 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'ep-budget-preview' },
-            h('div', { className: 'ep-budget-bar' },
+            h(
+              'div',
+              { className: 'ep-budget-bar' },
               h('span', { className: 'ep-budget-marker', style: { left: '60%' }, title: '60% 开始提示收口' }),
               h('span', { className: 'ep-budget-marker ep-budget-marker-lock', style: { left: '100%' }, title: '100% 锁定工具' }),
             ),
-            h('div', { className: 'ep-budget-legend' }, h('span', null, '0'), h('span', { className: 'ep-budget-legend-nudge' }, '60% 提示收口'), h('span', { className: 'ep-budget-legend-lock' }, '100% 锁定')),
+            h('div', { className: 'ep-budget-legend' }, h('span', null, '0'), h('span', { className: 'ep-budget-legend-nudge' }, '60% 提示收口'), h('span', { className: 'ep-budget-legend-lock' }, '100% 锁工具')),
           ),
           h('p', { className: 'ep-budget-hint' }, '达到 60% 时注入收口提示；达到 100% 时锁定取证类工具，只允许输出结论。'),
         ),
@@ -1368,10 +1788,12 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'ep-budget-preview' },
-            h('div', { className: 'ep-budget-bar ep-budget-bar-time' },
+            h(
+              'div',
+              { className: 'ep-budget-bar ep-budget-bar-time' },
               h('span', { className: 'ep-budget-marker ep-budget-marker-lock', style: { left: '70%' }, title: '有效工时 70% 锁定工具' }),
             ),
-            h('div', { className: 'ep-budget-legend' }, h('span', null, '0'), h('span', { className: 'ep-budget-legend-lock' }, '70% 锁定工具'), h('span', null, '100%')),
+            h('div', { className: 'ep-budget-legend' }, h('span', null, '0'), h('span', { className: 'ep-budget-legend-lock' }, '70% 锁工具'), h('span', null, '100%')),
           ),
           h('p', { className: 'ep-budget-hint' }, '有效工时不含工具执行等待；达到 70% 时置位收口锁，强制专家先输出结论。'),
         ),
@@ -1380,8 +1802,8 @@ window.__ModuleLoader__.load({
 
     function PipelinePreview({ cfg, onJump }) {
       const first = (cfg.panelists || [])[0];
-      const reviewer = cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : first;
-      const final = cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : first;
+      const reviewer = cfg.reviewerAuto !== true && cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : first;
+      const final = cfg.finalAuto !== true && cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : first;
       const items = [
         { id: 'draft', title: '独立取证', value: `${(cfg.panelists || []).length} 位 · ${first ? `${first.label}${(cfg.panelists || []).length > 1 ? ' 等' : ''}` : '未配置'}` },
         { id: 'review', title: '交叉互审', value: reviewer ? reviewer.label : '跟随第一位取证专家' },
@@ -1405,23 +1827,37 @@ window.__ModuleLoader__.load({
       const modelOptions = React.useMemo(() => flattenHostModels(hostCatalog.groups), [hostCatalog.groups]);
       const modelGroups = React.useMemo(() => hostModelGroups(hostCatalog.groups), [hostCatalog.groups]);
       const searchRef = React.useRef(null);
+      const flashTimerRef = React.useRef(0);
+      const flashRafRef = React.useRef(0);
+      const [flashSection, setFlashSection] = React.useState('');
       const firstPanelist = (cfg.panelists || [])[0];
-      const finalExpert = cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : firstPanelist || UNSET_EXPERT;
-      const reviewer = cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : firstPanelist || UNSET_EXPERT;
       const finalAuto = cfg.finalAuto === true || !(cfg.finalExpert && cfg.finalExpert.model);
       const reviewerAuto = cfg.reviewerAuto === true || !(cfg.reviewer && cfg.reviewer.model);
+      const finalExpert = !finalAuto && cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : firstPanelist || UNSET_EXPERT;
+      const reviewer = !reviewerAuto && cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : firstPanelist || UNSET_EXPERT;
       const worker = cfg.workerModel && cfg.workerModel.model ? cfg.workerModel : UNSET_EXPERT;
       const reduced = useReducedMotion();
+
+      React.useEffect(
+        () => () => {
+          cancelAnimationFrame(flashRafRef.current);
+          clearTimeout(flashTimerRef.current);
+        },
+        [],
+      );
 
       const jump = React.useCallback(
         (id) => {
           const target = document.getElementById(`ep-section-${id}`);
           if (!target) return;
-          try {
-            target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
-          } catch {
-            target.scrollIntoView();
-          }
+          smoothScrollTo(target, reduced, 'start');
+          setFlashSection('');
+          cancelAnimationFrame(flashRafRef.current);
+          clearTimeout(flashTimerRef.current);
+          flashRafRef.current = requestAnimationFrame(() => {
+            setFlashSection(id);
+            flashTimerRef.current = setTimeout(() => setFlashSection(''), 420);
+          });
         },
         [reduced],
       );
@@ -1441,17 +1877,17 @@ window.__ModuleLoader__.load({
 
       return h(
         'section',
-        { className: 'ep-settings ep-enter' },
+        { className: 'ep-settings ep-view-from-right' },
         h(
           'header',
           { className: 'ep-settings-head' },
-          h('div', null, h('h2', null, '设置'), h('p', null, '未配置前不会启动任何模型。')),
+          h('div', null, h('h2', null, '设置'), h('p', null, hasRoster(cfg) ? '调整自动同步到宿主，下一轮评审立即生效。' : '至少选 1 位取证专家；未配置前不会启动任何模型。')),
           h(SaveStatusPill, { state: saveState, onRetry: onRetrySave }),
         ),
         h(PipelinePreview, { cfg, onJump: jump }),
         h(
           'section',
-          { className: 'ep-settings-section', id: 'ep-section-draft' },
+          { className: `ep-settings-section${flashSection === 'draft' ? ' ep-section-flash' : ''}`, id: 'ep-section-draft' },
           h(SectionHead, {
             index: '①',
             title: '取证阵容',
@@ -1462,7 +1898,7 @@ window.__ModuleLoader__.load({
         ),
         h(
           'section',
-          { className: 'ep-settings-section', id: 'ep-section-review' },
+          { className: `ep-settings-section${flashSection === 'review' ? ' ep-section-flash' : ''}`, id: 'ep-section-review' },
           h(SectionHead, { index: '②', title: '交叉互审', desc: '固定开启。互审官逐条核对证据、推翻错误结论，收敛出唯一执行方案。' }),
           h(RolePicker, {
             title: '互审官',
@@ -1480,7 +1916,7 @@ window.__ModuleLoader__.load({
         ),
         h(
           'section',
-          { className: 'ep-settings-section', id: 'ep-section-arbiter' },
+          { className: `ep-settings-section${flashSection === 'arbiter' ? ' ep-section-flash' : ''}`, id: 'ep-section-arbiter' },
           h(SectionHead, { index: '③', title: '终裁定稿', desc: '终裁专家最终把关，并下发《裁决与后续工作部署指派单》。' }),
           h(Switch, {
             checked: cfg.enableArbiter !== false,
@@ -1505,9 +1941,11 @@ window.__ModuleLoader__.load({
               autoLabel: firstPanelist ? `跟随第一位取证专家（${firstPanelist.label}）` : '跟随第一位取证专家',
             }),
           ),
-          cfg.enableArbiter === false
-            ? h('p', { className: 'ep-inline-note' }, h(Icon, { name: 'check', size: 13 }), '终裁已关闭：流程只跑 ① 取证 → ② 互审，更快更省。')
-            : null,
+          h(
+            Collapse,
+            { open: cfg.enableArbiter === false },
+            h('p', { className: 'ep-inline-note' }, h(Icon, { name: 'check', size: 13 }), '终裁已关闭：流程只跑 ① 独立取证 → ② 交叉互审，更快更省。'),
+          ),
         ),
         h(
           'section',
@@ -1668,6 +2106,7 @@ window.__ModuleLoader__.load({
       });
       const anyRunning = list.some((run) => run.activity === 'running');
       const anyError = list.length > 0 && list.every((run) => run.activity === 'error');
+      const anyInterrupted = list.length > 0 && list.every((run) => run.activity === 'interrupted' || run.activity === 'aborted');
       const startedAt = list.reduce((min, run) => Math.min(min, Number(run.startedAt) || Number(run.createdAt) || Date.now()), Number.POSITIVE_INFINITY);
       const finishedAt = list.reduce((max, run) => Math.max(max, (Number(run.createdAt) || 0) + (Number(run.durationMs) || 0)), 0);
       return {
@@ -1675,8 +2114,8 @@ window.__ModuleLoader__.load({
         sessionId: list[0]?.sessionId || '',
         sessionTitle: list[0]?.sessionTitle || '',
         summary: list[0]?.summary || '',
-        tier: followup ? 'followup' : tiers.has('终裁') ? 'review' : 'review',
-        status: anyRunning ? 'running' : anyError ? 'error' : 'completed',
+        tier: followup ? 'followup' : tiers.has('终裁') ? 'review' : 'review_no_arbiter',
+        status: anyRunning ? 'running' : anyError ? 'error' : anyInterrupted ? 'interrupted' : 'completed',
         startedAt: Number.isFinite(startedAt) ? startedAt : Date.now(),
         finishedAt: finishedAt || null,
         stages,
@@ -1731,8 +2170,14 @@ window.__ModuleLoader__.load({
         runs.find((run) => stageIdOf(run) === 'review' && run.responsePreview) ||
         [...runs].reverse().find((run) => run.responsePreview);
       const finalStageExpert = (Array.isArray(group.stages) ? group.stages : [])
-        .find((stage) => stage.id === 'arbiter')
-        ?.experts?.[0];
+        .find((stage) => stage.id === 'arbiter' && stage.experts?.length > 0)
+        ?.experts?.[0] ||
+        (Array.isArray(group.stages) ? group.stages : [])
+          .find((stage) => stage.id === 'review' && stage.experts?.length > 0)
+          ?.experts?.[0] ||
+        (Array.isArray(group.stages) ? group.stages : [])
+          .find((stage) => stage.id === 'followup' && stage.experts?.length > 0)
+          ?.experts?.[0];
       const anyRunning = runs.some((run) => run.activity === 'running') || group.status === 'running';
       const startedAt = Number(group.startedAt) || Number(runs[0]?.startedAt) || Number(runs[0]?.createdAt) || Date.now();
       const finishedAt = Number(group.finishedAt) || (runs.length > 0 ? Math.max(...runs.map((run) => (Number(run.createdAt) || 0) + (Number(run.durationMs) || 0))) : 0);
@@ -1746,9 +2191,9 @@ window.__ModuleLoader__.load({
         steps += Number(run.steps) || 0;
         tokens += Number(run.totalTokens) || 0;
       }
-      if (runs.length === 0) {
-        for (const expert of experts) steps += Number(expert.steps) || 0;
-      }
+      const expertSteps = experts.reduce((sum, expert) => sum + (Number(expert.steps) || 0), 0);
+      if (steps < expertSteps) steps = expertSteps;
+      if (tokens < (Number(group.tokens) || 0)) tokens = Number(group.tokens) || 0;
       const failoverEvents = new Set();
       for (const run of runs) {
         for (const event of Array.isArray(run.failoverHistory) ? run.failoverHistory : run.failover ? [run.failover] : []) {
@@ -1767,15 +2212,15 @@ window.__ModuleLoader__.load({
         runs,
         experts,
         finalRun,
-        finalText: finalRun?.responsePreview || '',
+        finalText: group.tier === 'followup' && group.finalText ? group.finalText : finalRun?.responsePreview || group.finalText || '',
         finalChildId: finalRun?.childId || finalStageExpert?.childId || experts[0]?.childId || '',
-        promptText: runs.find((run) => run.promptPreview)?.promptPreview || '',
+        promptText: group.tier === 'followup' && group.promptText ? group.promptText : runs.find((run) => run.promptPreview)?.promptPreview || group.promptText || '',
         steps,
         tokens,
         durationMs,
         failoverCount,
         isLive: anyRunning,
-        status: anyRunning ? 'running' : group.status === 'error' ? 'error' : group.status === 'degraded' ? 'degraded' : 'completed',
+        status: anyRunning ? 'running' : group.status === 'error' ? 'error' : group.status === 'interrupted' ? 'interrupted' : group.status === 'degraded' ? 'degraded' : 'completed',
         sessionTitle: group.sessionTitle || runs[0]?.sessionTitle || '',
         summary: group.summary || runs[0]?.summary || runs[0]?.sessionTitle || '',
         activeStage: activeStage ? activeStage.id : null,
@@ -1797,6 +2242,20 @@ window.__ModuleLoader__.load({
         if (group) group.runs.push(run);
         else ungrouped.push(run);
       }
+      // 追问组复用了原 childId 但独立记录了 finalText/promptText/currentTool：补齐 currentTool/steps/tokens 供实时展示
+      for (const group of byRunId.values()) {
+        if (group.tier === 'followup' && group.runs.length === 0 && group.currentTool && Array.isArray(group.childIds) && group.childIds[0]) {
+          const fuExpert = group.stages?.[0]?.experts?.[0];
+          group.runs.push({
+            childId: group.childIds[0],
+            activity: group.status === 'running' ? 'running' : group.status === 'interrupted' ? 'interrupted' : 'completed',
+            currentTool: group.currentTool,
+            steps: Number(fuExpert?.steps) || 0,
+            totalTokens: Number(group.tokens) || 0,
+            stage: 'followup',
+          });
+        }
+      }
       const extra = new Map();
       for (const run of ungrouped) {
         const key = run.runId || `single:${run.childId}`;
@@ -1809,7 +2268,7 @@ window.__ModuleLoader__.load({
       }
       return [...byRunId.values()]
         .map(finalizeGroup)
-        .filter((group) => group.experts.length > 0 || group.runs.length > 0 || (Array.isArray(group.experts) && group.experts.length > 0))
+        .filter((group) => group.experts.length > 0 || group.runs.length > 0 || group.status === 'error' || Boolean(group.finalText))
         .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
     }
 
@@ -1828,16 +2287,17 @@ window.__ModuleLoader__.load({
       });
     }
 
-    function Markdown({ text, className }) {
+    const Markdown = memoize(function Markdown({ text, className }) {
       const source = String(text ?? '').replace(/\r\n/g, '\n');
       const lines = source.split('\n');
       const blocks = [];
       let index = 0;
       let key = 0;
       const isSpecial = (line) =>
-        /^```/.test(line) ||
-        /^#{1,3}\s+/.test(line) ||
+        /^```/.test(line.trim()) ||
+        /^#{1,6}\s+/.test(line) ||
         /^---+$/.test(line.trim()) ||
+        /^\s*>\s?/.test(line) ||
         /^\s*[-*]\s+/.test(line) ||
         /^\s*\d+\.\s+/.test(line) ||
         /^\s*\|/.test(line);
@@ -1859,8 +2319,8 @@ window.__ModuleLoader__.load({
           blocks.push(h('pre', { key: `code-${key++}` }, h('code', null, code.join('\n'))));
           continue;
         }
-        if (/^#{1,3}\s+/.test(line)) {
-          const match = line.match(/^(#{1,3})\s+(.*)$/);
+        if (/^#{1,6}\s+/.test(line)) {
+          const match = line.match(/^(#{1,6})\s+(.*)$/);
           const level = match[1].length;
           blocks.push(h(`h${Math.min(4, level + 1)}`, { key: `h-${key++}` }, inlineMarkdown(match[2], `h-${key}`)));
           index += 1;
@@ -1869,6 +2329,15 @@ window.__ModuleLoader__.load({
         if (/^---+$/.test(line.trim())) {
           blocks.push(h('hr', { key: `hr-${key++}` }));
           index += 1;
+          continue;
+        }
+        if (/^\s*>\s?/.test(line)) {
+          const quotes = [];
+          while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
+            quotes.push(lines[index].replace(/^\s*>\s?/, ''));
+            index += 1;
+          }
+          blocks.push(h('blockquote', { key: `bq-${key++}` }, inlineMarkdown(quotes.join('\n'), `bq-${key}`)));
           continue;
         }
         if (/^\s*\|/.test(line)) {
@@ -1927,17 +2396,22 @@ window.__ModuleLoader__.load({
         }
       }
       return h('div', { className: ['ep-md', className].filter(Boolean).join(' ') }, ...blocks);
-    }
+    });
 
-    function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, onCopyTrigger, onOpenSettings }) {
+    function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, targetSession, selectableSessions = [], onSelectSession, onOpenSettings, toast }) {
       const ref = React.useRef(null);
       const disabled = Boolean(disabledReason);
       const first = (cfg.panelists || [])[0];
-      const reviewer = cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : first;
-      const final = cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : first;
+      const reviewer = cfg.reviewerAuto !== true && cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : first;
+      const final = cfg.finalAuto !== true && cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : first;
+
+      React.useEffect(() => {
+        autoGrowTextarea(ref.current, 160);
+      }, [text]);
+
       return h(
         'section',
-        { className: 'ep-composer ep-rise' },
+        { className: 'ep-composer' },
         h(
           'div',
           { className: 'ep-composer-head' },
@@ -1946,10 +2420,11 @@ window.__ModuleLoader__.load({
             'button',
             { type: 'button', className: 'ep-composer-preset', onClick: onOpenSettings, title: '打开设置调整阵容' },
             h('span', null, `① ${(cfg.panelists || []).length} 位取证`),
-            h(Icon, { name: 'chevronRight', size: 12 }),
+            h('span', { className: 'ep-composer-arrow', 'aria-hidden': true }, '→'),
             h('span', null, `② ${reviewer?.label || '互审'}`),
-            cfg.enableArbiter !== false ? h(Icon, { name: 'chevronRight', size: 12 }) : null,
+            cfg.enableArbiter !== false ? h('span', { className: 'ep-composer-arrow', 'aria-hidden': true }, '→') : null,
             cfg.enableArbiter !== false ? h('span', null, `③ ${final?.label || '终裁'}`) : h('span', { className: 'ep-composer-off' }, '终裁已关闭'),
+            h(Icon, { name: 'chevronRight', size: 12, className: 'ep-composer-preset-chevron' }),
           ),
         ),
         h(
@@ -1963,7 +2438,9 @@ window.__ModuleLoader__.load({
             placeholder: '描述卡点、报错或方案分歧；也可以在对话里直接说「@专家 帮我看看」…',
             onChange: (event) => onText(event.target.value),
             onKeyDown: (event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
+              if (event.key === 'Escape') {
+                event.currentTarget.blur();
+              } else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
                 event.preventDefault();
                 onSubmit();
               }
@@ -1974,7 +2451,15 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'ep-composer-actions' },
-            h(Button, { variant: 'ghost', size: 'sm', icon: 'copy', onClick: onCopyTrigger, children: '复制 @专家' }),
+            h(CopyButton, {
+              text: '@专家 ',
+              label: '复制 @专家',
+              copiedLabel: '已复制',
+              variant: 'ghost',
+              size: 'sm',
+              toast,
+              toastMessage: '已复制「@专家 」，粘贴到对话输入框即可。',
+            }),
             h(Button, {
               variant: 'primary',
               size: 'md',
@@ -1982,24 +2467,54 @@ window.__ModuleLoader__.load({
               loading: busy,
               disabled: disabled || !text.trim(),
               onClick: onSubmit,
-              children: '发起评审',
+              children: busy ? '发起中…' : '发起评审',
             }),
           ),
         ),
-        disabledReason
-          ? h('p', { className: 'ep-composer-hint ep-composer-hint-warn' }, h(Icon, { name: 'alert', size: 12 }), disabledReason)
-          : h('p', { className: 'ep-composer-hint' }, 'Enter 发起 · Shift+Enter 换行 · 全程有步数与有效工时收口保护'),
+        h(
+          'div',
+          { className: 'ep-composer-foot' },
+          disabledReason
+            ? h('p', { className: 'ep-composer-hint ep-composer-hint-warn' }, h(Icon, { name: 'alert', size: 12 }), disabledReason)
+            : h(
+                'p',
+                { className: 'ep-composer-hint' },
+                targetSession?.autoPicked && targetSession.title
+                  ? `Enter 发起至「${targetSession.title}」· Shift+Enter 换行 · 含步数与有效工时收口保护`
+                  : 'Enter 发起 · Shift+Enter 换行 · 全程有步数与有效工时收口保护',
+              ),
+          selectableSessions.length > 1 && onSelectSession
+            ? h(
+                'label',
+                { className: 'ep-session-picker' },
+                h('span', null, '目标会话'),
+                h(
+                  'select',
+                  {
+                    className: 'ep-session-select',
+                    value: targetSession?.id || '',
+                    onChange: (event) => onSelectSession(event.target.value),
+                    'aria-label': '选择发起评审的目标会话',
+                  },
+                  ...selectableSessions.map((session) =>
+                    h('option', { key: session.id, value: session.id }, session.title || session.id.slice(0, 8)),
+                  ),
+                ),
+              )
+            : null,
+        ),
       );
     }
 
     function LiveStrip({ groups, onStopAll, busy }) {
+      const reduced = useReducedMotion();
       const now = useNow(1000, groups.length > 0);
       const first = groups[0];
       const elapsed = first ? Math.max(0, now - (first.startedAt || now)) : 0;
       const stage = first?.activeStage ? stageLabelOf(first.activeStage) : '准备中';
       return h(
         'section',
-        { className: 'ep-live-strip ep-rise' },
+        { className: 'ep-live-strip ep-content-in' },
         h('span', { className: 'ep-live-dot' }),
         h(
           'div',
@@ -2010,8 +2525,21 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'ep-live-actions' },
-          h(Button, { variant: 'ghost', size: 'sm', icon: 'layers', onClick: () => document.getElementById('ep-live-runs')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), children: '查看进度' }),
-          h(ConfirmButton, { label: '全部收尾', confirmLabel: '停止所有运行中的专家；已产出的证据会保留并汇总。确定？', onConfirm: onStopAll, busy, icon: 'stop', size: 'sm' }),
+          h(Button, {
+            variant: 'ghost',
+            size: 'sm',
+            icon: 'layers',
+            onClick: () => smoothScrollTo(document.getElementById('ep-live-runs'), reduced, 'start'),
+            children: '查看进度',
+          }),
+          h(ConfirmButton, {
+            label: '全部收尾',
+            confirmLabel: '停止所有运行中的专家，已产出的证据会保留并汇总。',
+            onConfirm: onStopAll,
+            busy,
+            icon: 'stop',
+            size: 'sm',
+          }),
         ),
       );
     }
@@ -2039,6 +2567,7 @@ window.__ModuleLoader__.load({
       const running = expert.activity === 'running';
       const locked = running && (stepLocked || timeLocked);
       const tool = run?.currentTool || '';
+      const doneText = expert.activity === 'error' ? '失败' : expert.activity === 'interrupted' ? '已收尾' : '已完成';
       return h(
         'div',
         { className: `ep-expert-row${running ? ' ep-expert-row-live' : ''}${isSource ? ' ep-expert-row-source' : ''}` },
@@ -2058,11 +2587,16 @@ window.__ModuleLoader__.load({
             isSource ? h(Pill, { tone: 'muted', icon: 'route', title: failoverTitle || undefined }, '原路由失败') : null,
             isSource && failover?.to ? h('span', { className: 'ep-expert-failover-note' }, `→ ${shortRoute(failover.to)} 接替`) : null,
             running && tool
-              ? h('span', { className: `ep-tool-chip${locked ? ' ep-tool-chip-locked' : ''}` }, h('span', { className: 'ep-tool-dot' }), locked ? `收尾中：${tool}` : tool)
+              ? h(
+                  'span',
+                  { key: `${locked ? 'lock:' : 'tool:'}${tool}`, className: `ep-tool-chip${locked ? ' ep-tool-chip-locked' : ''}`, title: locked ? `收尾中：${tool}` : tool },
+                  h('span', { className: 'ep-tool-dot' }),
+                  h('span', { className: 'ep-tool-text' }, locked ? `收尾中：${tool}` : tool),
+                )
               : running
-                ? h('span', { className: `ep-tool-chip ep-tool-idle${locked ? ' ep-tool-chip-locked' : ''}` }, locked ? '正在收口' : '推理中')
+                ? h('span', { key: locked ? 'lock:idle' : 'idle', className: `ep-tool-chip ep-tool-idle${locked ? ' ep-tool-chip-locked' : ''}` }, h('span', { className: 'ep-tool-text' }, locked ? '正在收口' : '推理中'))
                 : null,
-            !running ? h('span', { className: 'ep-expert-done' }, expert.activity === 'error' ? '失败' : '已完成') : null,
+            !running ? h('span', { className: 'ep-expert-done' }, doneText) : null,
           ),
           live && running
             ? h(
@@ -2075,6 +2609,7 @@ window.__ModuleLoader__.load({
                   marker: 0.6,
                   locked: stepLocked,
                   tone: stepLocked ? 'warn' : 'accent',
+                  lockLabel: '100% 锁工具',
                   formatValue: (value, max) => `${Math.round(value)} / ${Math.round(max)} 步`,
                   hint: '60% 提示收口 · 100% 锁定工具',
                 }),
@@ -2090,7 +2625,7 @@ window.__ModuleLoader__.load({
                   hint: '有效工时不含工具等待 · 70% 锁定工具',
                 }),
                 stepLocked || timeLocked
-                  ? h('span', { className: 'ep-expert-lockline' }, h(Icon, { name: 'lock', size: 11 }), stepLocked ? '步数已达上限，正在收口' : '有效工时已达 70%，正在收口')
+                  ? h('span', { className: 'ep-expert-lockline ep-content-in' }, h(Icon, { name: 'lock', size: 11 }), stepLocked ? '步数已达上限，正在收口' : '有效工时已达 70%，正在收口')
                   : null,
               )
             : h(
@@ -2115,51 +2650,79 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function FollowupComposer({ group, experts, target, onTarget, text, onText, onSend, busy, error, onClose }) {
+    function FollowupComposer({ open, experts, target, onTarget, text, onText, onSend, busy, error, onClose }) {
+      const wrapRef = React.useRef(null);
       const ref = React.useRef(null);
+      const selectable = React.useMemo(() => {
+        const liveTargets = experts.filter((expert) => expert.failover?.role !== 'source');
+        return liveTargets.length > 0 ? liveTargets : experts;
+      }, [experts]);
+      const targetItems = React.useMemo(
+        () =>
+          selectable.map((expert) => ({
+            id: expert.childId,
+            label: `${expert.label || '专家'}${expert.stageId ? ` · ${shortStageLabel(expert.stageId)}` : expert.stageLabel ? ` · ${expert.stageLabel}` : ''}`,
+          })),
+        [selectable],
+      );
+      const activeExpert = selectable.find((expert) => expert.childId === target) || selectable[0];
+
       React.useEffect(() => {
-        const focus = () => {
+        if (!open) return undefined;
+        const focus = (respectInside) => {
           try {
-            const target = document.querySelector('.ep-followup-input');
-            target?.focus({ preventScroll: true });
+            if (respectInside && wrapRef.current && wrapRef.current.contains(document.activeElement)) return;
+            ref.current?.focus({ preventScroll: true });
           } catch {
             /* ignore */
           }
         };
-        focus();
-        const timer = setTimeout(focus, 280);
-        return () => clearTimeout(timer);
-      }, []);
+        const raf = requestAnimationFrame(() => focus(false));
+        const timer = setTimeout(() => focus(true), 180);
+        return () => {
+          cancelAnimationFrame(raf);
+          clearTimeout(timer);
+        };
+      }, [open]);
+
+      React.useEffect(() => {
+        autoGrowTextarea(ref.current, 140);
+      }, [text]);
+
       return h(
         'div',
-        { className: 'ep-followup' },
-        h(
-          'div',
-          { className: 'ep-followup-targets', role: 'tablist', 'aria-label': '选择追问对象' },
-          ...experts.map((expert) =>
-            h(
-              'button',
-              {
-                key: expert.childId,
-                type: 'button',
-                role: 'tab',
-                'aria-selected': target === expert.childId,
-                className: `ep-target-chip${target === expert.childId ? ' ep-target-chip-on' : ''}`,
-                onClick: () => onTarget(expert.childId),
-              },
-              `${expert.label || '专家'}${expert.stageId ? ` · ${shortStageLabel(expert.stageId)}` : expert.stageLabel ? ` · ${expert.stageLabel}` : ''}`,
-            ),
-          ),
-        ),
+        { ref: wrapRef, className: 'ep-followup' },
+        selectable.length > 1
+          ? h(
+              'div',
+              { className: 'ep-followup-targets', role: 'tablist', 'aria-label': '选择追问对象' },
+              ...targetItems.map((item) => {
+                const active = target === item.id;
+                return h(
+                  'button',
+                  {
+                    key: item.id,
+                    type: 'button',
+                    role: 'tab',
+                    tabIndex: active ? 0 : -1,
+                    'aria-selected': active,
+                    className: `ep-target-chip${active ? ' ep-target-chip-on' : ''}`,
+                    onClick: () => onTarget(item.id),
+                    onKeyDown: (event) => handleTablistKeyDown(event, targetItems, target, onTarget),
+                  },
+                  item.label,
+                );
+              }),
+            )
+          : null,
         h(
           'div',
           { className: 'ep-followup-row' },
           h('textarea', {
             ref,
-            autoFocus: true,
             rows: 2,
             className: 'ep-textarea ep-followup-input',
-            placeholder: '补充约束或追问本次评审（Enter 发送，Esc 取消）',
+            placeholder: activeExpert ? `向 ${activeExpert.label || '专家'} 补充约束或追问（Enter 发送，Esc 取消）` : '补充约束或追问本次评审（Enter 发送，Esc 取消）',
             value: text,
             onChange: (event) => onText(event.target.value),
             onKeyDown: (event) => {
@@ -2171,49 +2734,88 @@ window.__ModuleLoader__.load({
                 onSend();
               }
             },
+            'aria-label': '输入追问内容',
             disabled: busy,
           }),
-          h(Button, { variant: 'primary', size: 'sm', icon: 'message', loading: busy, disabled: !text.trim() || !target, onClick: onSend, children: '发送追问' }),
+          h(Button, { variant: 'primary', size: 'sm', icon: 'message', loading: busy, disabled: !text.trim() || !target, onClick: onSend, children: busy ? '发送中…' : '发送追问' }),
           h(Button, { variant: 'ghost', size: 'sm', onClick: onClose, children: '取消' }),
         ),
-        error ? h('p', { className: 'ep-followup-error' }, h(Icon, { name: 'alert', size: 12 }), error) : null,
+        h(
+          Collapse,
+          { open: Boolean(error) },
+          h('p', { key: error || 'none', className: `ep-followup-error${error ? ' ep-nudge' : ''}` }, h(Icon, { name: 'alert', size: 12 }), error),
+        ),
       );
     }
 
-    function RunCard({ group, cfg, live, currentSessionId, onOpen, onStop, onStopAll, onFollowup, onCopy, onRetry, toast }) {
+    const DETAIL_TABS = [
+      { id: 'verdict', label: '裁决' },
+      { id: 'trail', label: '轨迹' },
+      { id: 'packet', label: '任务单' },
+    ];
+
+    const RunCard = memoize(function RunCard({ group, cfg, live, hasLive, currentSessionId, stopBusy, onOpen, onStop, onFollowup, onRetry, toast }) {
       const [expanded, setExpanded] = React.useState(false);
       const [detailTab, setDetailTab] = React.useState('verdict');
+      const [detailDir, setDetailDir] = React.useState('right');
       const [selectedChild, setSelectedChild] = React.useState(group.finalChildId || group.experts[0]?.childId || '');
       const [detailByChild, setDetailByChild] = React.useState({});
       const [detailLoading, setDetailLoading] = React.useState('');
-      const [detailError, setDetailError] = React.useState('');
+      const [detailErrorByChild, setDetailErrorByChild] = React.useState({});
       const [followupOpen, setFollowupOpen] = React.useState(false);
       const [followupText, setFollowupText] = React.useState('');
       const [followupTarget, setFollowupTarget] = React.useState(group.finalChildId || group.experts[0]?.childId || '');
       const [followupBusy, setFollowupBusy] = React.useState(false);
       const [followupError, setFollowupError] = React.useState('');
-      const [copied, setCopied] = React.useState('');
+      const mountedRef = React.useRef(true);
+      const detailCacheRef = React.useRef({});
+      const detailInflightRef = React.useRef(new Set());
       const now = useNow(1000, live);
+
+      React.useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+          mountedRef.current = false;
+        };
+      }, []);
+
       const runByChild = React.useMemo(() => {
         const map = new Map();
         for (const run of Array.isArray(group.runs) ? group.runs : []) map.set(run.childId, run);
         return map;
       }, [group.runs]);
+
       const experts = Array.isArray(group.experts) ? group.experts : [];
+      const fallbackChildId = group.finalChildId || experts.find((e) => e.failover?.role !== 'source')?.childId || experts[0]?.childId || '';
+
+      React.useEffect(() => {
+        if (!selectedChild || !experts.some((expert) => expert.childId === selectedChild)) {
+          if (fallbackChildId) setSelectedChild(fallbackChildId);
+        }
+        if (!followupTarget || !experts.some((expert) => expert.childId === followupTarget)) {
+          if (fallbackChildId) setFollowupTarget(fallbackChildId);
+        }
+      }, [fallbackChildId, experts, selectedChild, followupTarget]);
+
       const finalText = group.finalText || '';
-      const previewText = finalText.length > 720 ? `${finalText.slice(0, 720).trimEnd()}…` : finalText;
-      const stageTitle = group.activeStage ? stageLabelOf(group.activeStage) : group.single ? stageLabelOf(stageIdOf(group.runs[0] || {})) : '多轮评审';
+      const isTruncated = finalText.length > 680;
+      const previewText = isTruncated ? `${finalText.slice(0, 680).trimEnd()}…` : finalText;
+      const stageTitle = group.activeStage ? stageLabelOf(group.activeStage) : group.single ? stageLabelOf(stageIdOf(group.runs[0] || {})) : group.tier === 'followup' ? '多轮追问' : '多轮评审';
       const elapsed = Math.max(0, now - (group.startedAt || now));
       const degraded = (Array.isArray(group.stages) ? group.stages : []).some((stage) => stage.state === 'degraded');
       const title = live
         ? `评审进行中 · ${stageTitle}`
         : group.status === 'error'
           ? '评审中断'
-          : degraded
-            ? '评审完成 · 部分专家失败'
-            : group.single
-              ? '历史记录'
-              : '评审完成';
+          : group.status === 'interrupted'
+            ? '评审已收尾'
+            : degraded
+              ? '评审完成 · 部分专家失败'
+              : group.tier === 'followup'
+                ? '追问完成'
+                : group.single
+                  ? '历史记录'
+                  : '评审完成';
       const subtitle = group.summary || group.sessionTitle || '多轮评审';
       const meta = [
         formatRelative(group.startedAt) || '刚刚',
@@ -2223,41 +2825,41 @@ window.__ModuleLoader__.load({
         group.failoverCount > 0 ? `${group.failoverCount} 次灾备` : '',
       ].filter(Boolean);
 
-      const loadDetail = React.useCallback(
-        async (childId) => {
-          if (!childId || detailByChild[childId] || detailLoading === childId) return;
-          setDetailLoading(childId);
-          setDetailError('');
-          try {
-            const data = await callHostApi(`detail?childId=${encodeURIComponent(childId)}`);
-            setDetailByChild((prev) => ({ ...prev, [childId]: data }));
-          } catch (error) {
-            setDetailError(error.message || '无法读取子会话轨迹');
-          } finally {
-            setDetailLoading('');
-          }
-        },
-        [detailByChild, detailLoading],
-      );
-
-      React.useEffect(() => {
-        if (expanded) loadDetail(selectedChild);
-      }, [expanded, selectedChild, loadDetail]);
-
-      React.useEffect(() => {
-        if (!copied) return undefined;
-        const timer = setTimeout(() => setCopied(''), 1600);
-        return () => clearTimeout(timer);
-      }, [copied]);
-
-      const copy = async (text, key, label) => {
-        const ok = await copyText(text);
-        if (ok) {
-          setCopied(key);
-          toast.show(`已复制${label}`, 'ok');
-        } else {
-          toast.show('复制失败，请手动选择文本', 'warn');
+      const loadDetail = React.useCallback(async (childId, force = false) => {
+        if (!childId) return;
+        if (!force && detailCacheRef.current[childId]) return;
+        if (detailInflightRef.current.has(childId)) return;
+        detailInflightRef.current.add(childId);
+        setDetailLoading(childId);
+        setDetailErrorByChild((prev) => (prev[childId] ? { ...prev, [childId]: '' } : prev));
+        try {
+          const data = await callHostApi(`detail?childId=${encodeURIComponent(childId)}`);
+          if (!mountedRef.current) return;
+          detailCacheRef.current[childId] = data;
+          setDetailByChild((prev) => ({ ...prev, [childId]: data }));
+        } catch (error) {
+          if (!mountedRef.current) return;
+          setDetailErrorByChild((prev) => ({ ...prev, [childId]: error.message || '无法读取子会话轨迹' }));
+        } finally {
+          detailInflightRef.current.delete(childId);
+          if (mountedRef.current) setDetailLoading((cur) => (cur === childId ? '' : cur));
         }
+      }, []);
+
+      const selectedExpertSteps = experts.find((expert) => expert.childId === selectedChild)?.steps || 0;
+      React.useEffect(() => {
+        if (expanded && (detailTab !== 'verdict' || !finalText)) {
+          loadDetail(selectedChild, live && selectedExpertSteps > 0);
+        }
+      }, [expanded, detailTab, selectedChild, finalText, live, selectedExpertSteps, loadDetail]);
+
+      const switchDetailTab = (next) => {
+        if (next === detailTab) return;
+        const prevIdx = DETAIL_TABS.findIndex((t) => t.id === detailTab);
+        const nextIdx = DETAIL_TABS.findIndex((t) => t.id === next);
+        setDetailDir(nextIdx >= prevIdx ? 'right' : 'left');
+        setDetailTab(next);
+        if (next !== 'verdict') loadDetail(selectedChild, live);
       };
 
       const sendFollowup = async () => {
@@ -2265,6 +2867,7 @@ window.__ModuleLoader__.load({
         setFollowupBusy(true);
         setFollowupError('');
         const ok = await onFollowup(group, followupTarget, followupText.trim());
+        if (!mountedRef.current) return;
         setFollowupBusy(false);
         if (ok) {
           setFollowupText('');
@@ -2275,7 +2878,16 @@ window.__ModuleLoader__.load({
       };
 
       const selectedDetail = detailByChild[selectedChild];
+      const selectedDetailError = detailErrorByChild[selectedChild] || '';
       const selectedExpert = experts.find((expert) => expert.childId === selectedChild) || experts[0];
+      const trailItems = React.useMemo(
+        () =>
+          experts.map((expert) => ({
+            id: expert.childId,
+            label: `${expert.label || '专家'}${expert.stageId ? ` · ${shortStageLabel(expert.stageId)}` : expert.stageLabel ? ` · ${expert.stageLabel}` : ''}`,
+          })),
+        [experts],
+      );
       const baseVisible = live ? experts : experts.slice(0, 6);
       const sourceForTarget = new Map();
       for (const target of baseVisible) {
@@ -2292,7 +2904,6 @@ window.__ModuleLoader__.load({
       }
       const hiddenSources = new Set([...sourceForTarget.values()].map((source) => source.childId));
       const visibleExperts = baseVisible.filter((expert) => !hiddenSources.has(expert.childId));
-      const hasMoreExperts = experts.length > baseVisible.length;
       const degradedStage = !live ? (Array.isArray(group.stages) ? group.stages : []).find((stage) => stage.state === 'degraded') : null;
       const degradedExperts = Array.isArray(degradedStage?.experts) ? degradedStage.experts : [];
       const degradedDone = degradedExperts.filter((expert) => {
@@ -2300,21 +2911,48 @@ window.__ModuleLoader__.load({
         return ['completed', 'aborted', 'max-tokens', 'max-steps', 'timeout'].includes(expert.activity);
       }).length;
       const degradedFailed = degradedExperts.filter((expert) => expert.activity === 'error').length;
+      const finalStageId = group.finalRun
+        ? stageIdOf(group.finalRun)
+        : group.tier === 'followup'
+          ? 'followup'
+          : group.tier === 'review_no_arbiter'
+            ? 'review'
+            : (Array.isArray(group.stages) ? group.stages : []).some((s) => s.id === 'arbiter' && s.state !== 'skipped' && s.experts?.length > 0)
+              ? 'arbiter'
+              : experts[0]?.stageId || 'draft';
+      const finalStageShort = shortStageLabel(finalStageId);
       const degradedSummary =
         degradedStage && degradedExperts.length > 0
-          ? `${degradedDone}/${degradedExperts.length} 位已产出结论${degradedFailed > 0 ? `，${degradedFailed} 位失败` : '，其余未完成'}；终裁基于现有材料完成。`
+          ? `${degradedDone}/${degradedExperts.length} 位已产出结论${degradedFailed > 0 ? `，${degradedFailed} 位失败` : '，其余未完成'}；${finalStageShort === '终裁' ? '终裁' : '汇总'}基于现有材料完成。`
           : '';
+      const canInspect = experts.length > 0 || Boolean(finalText) || expanded;
+      const openSessionTarget = expanded && detailTab === 'trail' && selectedChild ? selectedChild : group.finalChildId;
+      const openSessionLabel =
+        expanded && detailTab === 'trail' && selectedExpert
+          ? `打开 ${selectedExpert.label} 会话`
+          : `打开${finalStageShort}会话`;
+      const detailMetaText = group.finalRun
+        ? `${finalStageShort} · ${group.finalRun.expert}`
+        : experts.length === 1
+          ? `${shortStageLabel(experts[0].stageId || finalStageId)} · ${experts[0].label}`
+          : `${experts.length} 位专家`;
 
       return h(
         'article',
-        { className: `ep-run${live ? ' ep-run-live' : ''}${group.status === 'error' ? ' ep-run-error' : ''} ep-rise`, 'aria-busy': live ? true : undefined },
+        { className: `ep-run${live ? ' ep-run-live' : ''}${group.status === 'error' ? ' ep-run-error' : ''}`, 'aria-busy': live ? true : undefined },
         h(
           'header',
           { className: 'ep-run-head' },
           h(
             'div',
             { className: 'ep-run-head-main' },
-            h('div', { className: 'ep-run-title-row' }, h(StatusDot, { status: live ? 'running' : degraded ? 'degraded' : group.status }), h('h3', { className: 'ep-run-title' }, title), live ? h('span', { className: 'ep-run-elapsed' }, formatDuration(elapsed)) : null),
+            h(
+              'div',
+              { className: 'ep-run-title-row' },
+              h(StatusDot, { status: live ? 'running' : degraded ? 'degraded' : group.status }),
+              h('h3', { className: 'ep-run-title' }, title),
+              live ? h('span', { className: 'ep-run-elapsed' }, formatDuration(elapsed)) : null,
+            ),
             h('p', { className: 'ep-run-subtitle', title: subtitle }, subtitle),
           ),
           h(
@@ -2335,58 +2973,50 @@ window.__ModuleLoader__.load({
               h('code', null, shortRoute(group.experts[0]?.route || '')),
             )
           : h(StageRail, { stages: group.stages, live, compact: !live }),
-        degradedSummary
-          ? h('p', { className: 'ep-run-degraded-note' }, h(Icon, { name: 'alert', size: 12 }), degradedSummary)
-          : null,
+        degradedSummary ? h('p', { className: 'ep-run-degraded-note' }, h(Icon, { name: 'alert', size: 12 }), degradedSummary) : null,
         live
           ? h(
               'div',
-              { className: 'ep-expert-list', id: 'ep-live-runs' },
+              { className: 'ep-expert-list' },
               ...visibleExperts.map((expert) => h(ExpertRow, { key: expert.childId, expert, source: sourceForTarget.get(expert.childId), run: runByChild.get(expert.childId), cfg, live: true, onOpen })),
             )
           : null,
         !live && finalText
           ? h(
-              'div',
-              { className: 'ep-verdict' },
+              Collapse,
+              { open: !expanded },
               h(
                 'div',
-                { className: 'ep-verdict-head' },
-                h('span', { className: 'ep-verdict-label' }, h(Icon, { name: 'gavel', size: 13 }), '裁决与指派单'),
-                h('div', { className: 'ep-verdict-actions' },
-                  h(Button, { variant: 'ghost', size: 'sm', icon: copied === 'verdict' ? 'check' : 'copy', onClick: () => copy(finalText, 'verdict', '指派单'), children: copied === 'verdict' ? '已复制' : '复制' }),
-                  group.finalChildId ? h(Button, { variant: 'ghost', size: 'sm', icon: 'external', onClick: () => onOpen(group.finalChildId), children: '打开终裁会话' }) : null,
-                ),
+                { className: 'ep-verdict' },
+                h('div', { className: 'ep-verdict-head' }, h('span', { className: 'ep-verdict-label' }, h(Icon, { name: 'gavel', size: 13 }), group.tier === 'followup' ? '追问结论' : '裁决与指派单')),
+                h(Markdown, { text: previewText, className: 'ep-verdict-preview' }),
+                isTruncated
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'ep-verdict-more',
+                        onClick: () => {
+                          setDetailTab('verdict');
+                          setExpanded(true);
+                        },
+                      },
+                      '展开完整指派单',
+                      h(Icon, { name: 'chevron', size: 12 }),
+                    )
+                  : null,
+                group.emptyConclusion ? h('p', { className: 'ep-verdict-warn' }, h(Icon, { name: 'alert', size: 12 }), '本轮未产出正式正文，以上为推理摘要兜底。') : null,
               ),
-              expanded && detailTab === 'verdict'
-                ? null
-                : h(Markdown, { text: previewText, className: 'ep-verdict-preview' }),
-              !expanded
-                ? h('button', { type: 'button', className: 'ep-verdict-more', onClick: () => setExpanded(true) }, '展开完整指派单', h(Icon, { name: 'chevron', size: 12 }))
-                : null,
-              group.emptyConclusion ? h('p', { className: 'ep-verdict-warn' }, h(Icon, { name: 'alert', size: 12 }), '本轮未产出正式正文，以上为推理摘要兜底。') : null,
             )
           : !live && !finalText
-            ? h('div', { className: 'ep-verdict-empty' }, h(Icon, { name: 'file', size: 15 }), h('span', null, group.status === 'error' ? '评审中断，未生成指派单。' : '本次评审还没有可展示的正文。'))
+            ? h('div', { className: 'ep-verdict-empty' }, h(Icon, { name: 'file', size: 15 }), h('span', null, group.status === 'error' ? '评审中断，未生成指派单；可查看轨迹排查原因。' : '本次评审还没有可展示的正文。'))
             : null,
         live && group.emptyConclusion
           ? h('div', { className: 'ep-verdict-warn ep-verdict-warn-live' }, h(Icon, { name: 'alert', size: 12 }), '有专家已收尾但未产出正式正文，已保留推理摘要。')
           : null,
         h(
-          'div',
-          { className: 'ep-run-actions' },
-          live
-            ? h(ConfirmButton, { label: '提前收尾', confirmLabel: '停止剩余取证，并用已产出的证据汇总。确定？', onConfirm: () => onStop(group.experts.find((expert) => expert.activity === 'running')?.childId, group.sessionId), icon: 'stop', size: 'sm' })
-            : h(Button, { variant: 'ghost', size: 'sm', icon: 'message', onClick: () => setFollowupOpen((value) => !value), children: followupOpen ? '收起追问' : '追问' }),
-          !live && group.status === 'error' ? h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: () => onRetry(group.summary), children: '重新发起' }) : null,
-          h('span', { className: 'ep-run-actions-spacer' }),
-          finalText || expanded
-            ? h(Button, { variant: 'ghost', size: 'sm', icon: expanded ? 'chevron' : 'chevronRight', onClick: () => setExpanded((value) => !value), children: expanded ? '收起详情' : '查看详情与轨迹' })
-            : null,
-        ),
-        h(
           Collapse,
-          { open: expanded },
+          { open: expanded, lazy: true },
           h(
             'div',
             { className: 'ep-detail' },
@@ -2394,65 +3024,56 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'ep-detail-head' },
               h(SegmentedControl, {
-                items: [
-                  { id: 'verdict', label: '裁决' },
-                  { id: 'trail', label: '轨迹' },
-                  { id: 'packet', label: '任务单' },
-                ],
+                items: DETAIL_TABS,
                 value: detailTab,
-                onChange: (value) => {
-                  setDetailTab(value);
-                  if (value !== 'verdict') loadDetail(selectedChild);
-                },
+                onChange: switchDetailTab,
                 ariaLabel: '评审详情',
                 variant: 'small',
               }),
-              h('div', { className: 'ep-detail-meta' }, group.finalRun ? `终裁 · ${group.finalRun.expert}` : `${experts.length} 位专家`),
+              h('div', { className: 'ep-detail-meta' }, detailMetaText),
             ),
             detailTab === 'verdict'
               ? h(
                   'div',
-                  { className: 'ep-detail-body' },
-                  finalText
-                    ? h(Markdown, { text: finalText })
-                    : h('p', { className: 'ep-detail-empty' }, '还没有正文。'),
-                  h(
-                    'div',
-                    { className: 'ep-detail-actions' },
-                    finalText ? h(Button, { variant: 'secondary', size: 'sm', icon: copied === 'full' ? 'check' : 'copy', onClick: () => copy(finalText, 'full', '完整指派单'), children: copied === 'full' ? '已复制' : '复制完整指派单' }) : null,
-                    group.finalChildId ? h(Button, { variant: 'ghost', size: 'sm', icon: 'external', onClick: () => onOpen(group.finalChildId), children: '打开终裁会话' }) : null,
-                  ),
+                  { key: 'pane-verdict', className: `ep-detail-body ep-pane-from-${detailDir}` },
+                  finalText ? h(Markdown, { text: finalText }) : h('p', { className: 'ep-detail-empty' }, '还没有可展示的裁决正文。'),
+                  group.emptyConclusion ? h('p', { className: 'ep-verdict-warn' }, h(Icon, { name: 'alert', size: 12 }), '本轮未产出正式正文，以上为推理摘要兜底。') : null,
                 )
               : detailTab === 'trail'
                 ? h(
                     'div',
-                    { className: 'ep-detail-body' },
-                    h(
-                      'div',
-                      { className: 'ep-trail-targets', role: 'tablist', 'aria-label': '选择专家轨迹' },
-                      ...experts.map((expert) =>
-                        h(
-                          'button',
-                          {
-                            key: expert.childId,
-                            type: 'button',
-                            role: 'tab',
-                            'aria-selected': selectedChild === expert.childId,
-                            className: `ep-target-chip${selectedChild === expert.childId ? ' ep-target-chip-on' : ''}`,
-                            onClick: () => setSelectedChild(expert.childId),
-                          },
-                          `${expert.label || '专家'}${expert.stageId ? ` · ${shortStageLabel(expert.stageId)}` : expert.stageLabel ? ` · ${expert.stageLabel}` : ''}`,
-                        ),
-                      ),
-                    ),
-                    detailLoading === selectedChild
+                    { key: 'pane-trail', className: `ep-detail-body ep-pane-from-${detailDir}` },
+                    experts.length > 1
+                      ? h(
+                          'div',
+                          { className: 'ep-trail-targets', role: 'tablist', 'aria-label': '选择专家轨迹' },
+                          ...trailItems.map((item) => {
+                            const active = selectedChild === item.id;
+                            return h(
+                              'button',
+                              {
+                                key: item.id,
+                                type: 'button',
+                                role: 'tab',
+                                tabIndex: active ? 0 : -1,
+                                'aria-selected': active,
+                                className: `ep-target-chip${active ? ' ep-target-chip-on' : ''}`,
+                                onClick: () => setSelectedChild(item.id),
+                                onKeyDown: (event) => handleTablistKeyDown(event, trailItems, selectedChild, setSelectedChild),
+                              },
+                              item.label,
+                            );
+                          }),
+                        )
+                      : null,
+                    detailLoading === selectedChild && !selectedDetail
                       ? h(Skeleton, { lines: 4 })
-                      : detailError
-                        ? h('div', { className: 'ep-detail-error' }, h(Icon, { name: 'alert', size: 13 }), detailError, h(Button, { variant: 'ghost', size: 'sm', icon: 'refresh', onClick: () => loadDetail(selectedChild), children: '重试' }))
+                      : selectedDetailError
+                        ? h('div', { className: 'ep-detail-error' }, h(Icon, { name: 'alert', size: 13 }), selectedDetailError, h(Button, { variant: 'ghost', size: 'sm', icon: 'refresh', onClick: () => loadDetail(selectedChild, true), children: '重试' }))
                         : selectedDetail
                           ? h(
                               'div',
-                              { className: 'ep-trail' },
+                              { key: selectedChild, className: 'ep-trail ep-content-in' },
                               selectedDetail.responseText ? h('div', { className: 'ep-trail-verdict' }, h('div', { className: 'ep-verdict-label' }, `${selectedExpert?.label || '专家'} 的结论`), h(Markdown, { text: selectedDetail.responseText })) : null,
                               selectedDetail.filesWritten?.length > 0
                                 ? h('div', { className: 'ep-file-chips' }, h('span', null, '修改文件'), ...selectedDetail.filesWritten.slice(0, 8).map((file) => h('code', { key: file, title: file }, file.split('/').pop())))
@@ -2477,52 +3098,168 @@ window.__ModuleLoader__.load({
                   )
                 : h(
                     'div',
-                    { className: 'ep-detail-body' },
-                    detailLoading === selectedChild
+                    { key: 'pane-packet', className: `ep-detail-body ep-pane-from-${detailDir}` },
+                    detailLoading === selectedChild && !selectedDetail
                       ? h(Skeleton, { lines: 4 })
-                      : selectedDetail?.promptText
-                        ? h(
-                            React.Fragment,
-                            null,
-                            h('div', { className: 'ep-verdict-label' }, '原始委派任务单'),
-                            h('div', { className: 'ep-verdict-text ep-packet-text' }, selectedDetail.promptText),
-                            h(Button, { variant: 'ghost', size: 'sm', icon: 'copy', onClick: () => copy(selectedDetail.promptText, 'packet', '原始任务单'), children: '复制任务单' }),
-                          )
-                        : group.promptText
-                          ? h('div', { className: 'ep-verdict-text ep-packet-text' }, group.promptText)
+                      : selectedDetailError && !(selectedDetail?.promptText || group.promptText)
+                        ? h('div', { className: 'ep-detail-error' }, h(Icon, { name: 'alert', size: 13 }), selectedDetailError, h(Button, { variant: 'ghost', size: 'sm', icon: 'refresh', onClick: () => loadDetail(selectedChild, true), children: '重试' }))
+                        : selectedDetail?.promptText || group.promptText
+                          ? h(
+                              'div',
+                              { className: 'ep-packet-wrap ep-content-in' },
+                              h(
+                                'div',
+                                { className: 'ep-verdict-head' },
+                                h('span', { className: 'ep-verdict-label' }, '原始委派任务单'),
+                                h(CopyButton, { text: selectedDetail?.promptText || group.promptText, label: '复制任务单', copiedLabel: '已复制', toast }),
+                              ),
+                              h('div', { className: 'ep-verdict-text ep-packet-text' }, selectedDetail?.promptText || group.promptText),
+                            )
                           : h('p', { className: 'ep-detail-empty' }, '没有记录到原始任务单。'),
                   ),
-            h(
-              'div',
-              { className: 'ep-detail-foot' },
-              h(Button, { variant: 'ghost', size: 'sm', icon: 'message', onClick: () => setFollowupOpen((value) => !value), children: followupOpen ? '收起追问' : '追问' }),
-              group.finalChildId ? h(Button, { variant: 'ghost', size: 'sm', icon: 'external', onClick: () => onOpen(group.finalChildId), children: '打开终裁会话' }) : null,
-              finalText ? h(Button, { variant: 'ghost', size: 'sm', icon: copied === 'foot' ? 'check' : 'copy', onClick: () => copy(finalText, 'foot', '完整指派单'), children: copied === 'foot' ? '已复制' : '复制完整指派单' }) : null,
-            ),
           ),
         ),
-        followupOpen
-          ? h(
-              'div',
-              { className: 'ep-followup-wrap ep-rise' },
-              h(FollowupComposer, {
-                group,
-                experts,
-                target: followupTarget,
-                onTarget: setFollowupTarget,
-                text: followupText,
-                onText: setFollowupText,
-                onSend: sendFollowup,
-                busy: followupBusy,
-                error: followupError,
-                onClose: () => {
-                  setFollowupOpen(false);
-                  setFollowupError('');
+        h(
+          'div',
+          { className: 'ep-run-actions' },
+          live
+            ? h(ConfirmButton, {
+                label: '提前收尾',
+                confirmLabel: '停止剩余取证，并用已产出的证据汇总。',
+                onConfirm: () => onStop(group.experts.find((expert) => expert.activity === 'running')?.childId, group.sessionId),
+                busy: stopBusy,
+                icon: 'stop',
+                size: 'sm',
+              })
+            : experts.length > 0
+              ? h(Button, {
+                  variant: 'ghost',
+                  size: 'sm',
+                  icon: 'message',
+                  ariaExpanded: followupOpen,
+                  onClick: () => setFollowupOpen((value) => !value),
+                  children: followupOpen ? '收起追问' : '追问',
+                })
+              : null,
+          !live && finalText
+            ? h(CopyButton, { text: finalText, label: group.tier === 'followup' ? '复制结论' : '复制指派单', copiedLabel: '已复制', variant: 'ghost', size: 'sm', toast })
+            : null,
+          !live && openSessionTarget
+            ? h(Button, { variant: 'ghost', size: 'sm', icon: 'external', onClick: () => onOpen(openSessionTarget), children: openSessionLabel })
+            : null,
+          !live && !hasLive && (group.status === 'error' || group.status === 'interrupted')
+            ? h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: () => onRetry(group.summary), children: '重新发起' })
+            : null,
+          h('span', { className: 'ep-run-actions-spacer' }),
+          canInspect
+            ? h(Button, {
+                variant: 'ghost',
+                size: 'sm',
+                icon: 'chevron',
+                iconClassName: `ep-chevron-rot${expanded ? ' ep-chevron-rot-open' : ''}`,
+                ariaExpanded: expanded,
+                onClick: () => {
+                  if (!expanded && !finalText) setDetailTab('trail');
+                  setExpanded((value) => !value);
                 },
-              }),
-            )
-          : null,
+                children: expanded ? '收起详情' : finalText ? '查看详情与轨迹' : '查看轨迹',
+              })
+            : null,
+        ),
+        h(
+          Collapse,
+          { open: followupOpen, lazy: true },
+          h(
+            'div',
+            { className: 'ep-followup-wrap' },
+            h(FollowupComposer, {
+              open: followupOpen,
+              experts,
+              target: followupTarget,
+              onTarget: setFollowupTarget,
+              text: followupText,
+              onText: setFollowupText,
+              onSend: sendFollowup,
+              busy: followupBusy,
+              error: followupError,
+              onClose: () => {
+                setFollowupOpen(false);
+                setFollowupError('');
+              },
+            }),
+          ),
+        ),
       );
+    }, (prev, next) => {
+      if (prev.live || next.live) return false;
+      if (
+        prev.hasLive !== next.hasLive ||
+        prev.currentSessionId !== next.currentSessionId ||
+        prev.stopBusy !== next.stopBusy ||
+        prev.onOpen !== next.onOpen ||
+        prev.onStop !== next.onStop ||
+        prev.onFollowup !== next.onFollowup ||
+        prev.onRetry !== next.onRetry
+      ) {
+        return false;
+      }
+      const a = prev.group;
+      const b = next.group;
+      if (
+        a.runId !== b.runId ||
+        a.status !== b.status ||
+        a.tier !== b.tier ||
+        a.single !== b.single ||
+        a.sessionId !== b.sessionId ||
+        a.sessionTitle !== b.sessionTitle ||
+        a.startedAt !== b.startedAt ||
+        a.steps !== b.steps ||
+        a.tokens !== b.tokens ||
+        a.durationMs !== b.durationMs ||
+        a.failoverCount !== b.failoverCount ||
+        a.finalChildId !== b.finalChildId ||
+        a.finalRun?.expert !== b.finalRun?.expert ||
+        a.finalText !== b.finalText ||
+        a.promptText !== b.promptText ||
+        a.summary !== b.summary ||
+        a.emptyConclusion !== b.emptyConclusion
+      ) {
+        return false;
+      }
+      const aStages = Array.isArray(a.stages) ? a.stages : [];
+      const bStages = Array.isArray(b.stages) ? b.stages : [];
+      if (aStages.length !== bStages.length) return false;
+      for (let i = 0; i < aStages.length; i += 1) {
+        if (aStages[i].id !== bStages[i].id || aStages[i].state !== bStages[i].state || (aStages[i].experts?.length || 0) !== (bStages[i].experts?.length || 0)) {
+          return false;
+        }
+      }
+      const aExp = Array.isArray(a.experts) ? a.experts : [];
+      const bExp = Array.isArray(b.experts) ? b.experts : [];
+      if (aExp.length !== bExp.length) return false;
+      for (let i = 0; i < aExp.length; i += 1) {
+        if (aExp[i].childId !== bExp[i].childId || aExp[i].label !== bExp[i].label || aExp[i].activity !== bExp[i].activity || aExp[i].failover?.role !== bExp[i].failover?.role) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    function buildSavePayload(rawCfg) {
+      const next = { ...DEFAULT_CONFIG, ...rawCfg };
+      // 显式清空必须原样送到宿主：normalizeCfg 会把空位显示成「未配置」，
+      // 但「未配置」不是清空信号，宿主会把它当成保持原值。
+      const payload = { ...next };
+      for (const key of ['finalExpert', 'reviewer', 'workerModel']) {
+        const value = payload[key];
+        if (!value || !value.provider || !value.model) {
+          payload[key] = key === 'workerModel' ? null : { label: '', provider: '', model: '' };
+        }
+      }
+      // auto 是持久标记：即使界面持有已解析的第一位，也不要把它回写成固定路由。
+      if (payload.finalAuto === true) payload.finalExpert = { label: '', provider: '', model: '' };
+      if (payload.reviewerAuto === true) payload.reviewer = { label: '', provider: '', model: '' };
+      return payload;
     }
 
     function extractChildMetrics(childSummary, parentTeam, childId) {
@@ -2569,7 +3306,7 @@ window.__ModuleLoader__.load({
     }
 
     function ExpertPanel({ sessionId, store, openSession }) {
-      const currentSessionId = typeof sessionId === 'string' ? sessionId : undefined;
+      const currentSessionId = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
       let allRuns = [];
       try {
         allRuns = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot) ?? [];
@@ -2577,14 +3314,19 @@ window.__ModuleLoader__.load({
         allRuns = [];
       }
 
+      const reduced = useReducedMotion();
       const hostCatalog = useHostModelCatalog();
-      const { toast, show: showToast, dismiss: dismissToast } = useToast();
+      const toastCtl = useToast();
+      const { toast, show: showToast, dismiss: dismissToast, pause: pauseToast, resume: resumeToast } = toastCtl;
       const [hostState, setHostState] = React.useState(null);
       const [connection, setConnection] = React.useState({ status: 'connecting', error: '' });
       const [booted, setBooted] = React.useState(false);
       const [cfg, setCfg] = React.useState(() => readLocalSettings());
       const [activeTab, setActiveTab] = React.useState('monitor');
+      const [hasSwitchedTab, setHasSwitchedTab] = React.useState(false);
       const [scope, setScope] = React.useState('auto');
+      const [historyLimit, setHistoryLimit] = React.useState(20);
+      const [pickedSessionId, setPickedSessionId] = React.useState('');
       const [focusSection, setFocusSection] = React.useState('');
       const [summonText, setSummonText] = React.useState('');
       const [summonBusy, setSummonBusy] = React.useState(false);
@@ -2595,10 +3337,16 @@ window.__ModuleLoader__.load({
       const mountedRef = React.useRef(true);
       const hydratedRef = React.useRef(false);
       const savingRef = React.useRef(false);
+      const saveFailedRef = React.useRef(false);
       const pendingSaveRef = React.useRef(null);
+      const lastPayloadRef = React.useRef(null);
+      const configVersionRef = React.useRef(0);
       const saveSeqRef = React.useRef(0);
       const inflightRef = React.useRef(Promise.resolve());
       const saveTimerRef = React.useRef(0);
+      const focusTimerRef = React.useRef(0);
+      const retryTimerRef = React.useRef(0);
+      const toastApi = React.useMemo(() => ({ show: showToast, dismiss: dismissToast }), [showToast, dismissToast]);
 
       React.useEffect(() => {
         cfgRef.current = cfg;
@@ -2606,26 +3354,46 @@ window.__ModuleLoader__.load({
 
       const hydrateFromHost = React.useCallback(
         async (raw) => {
+          if (!mountedRef.current || configVersionRef.current > 0) return;
           const hostCfg = normalizeCfg(raw);
           const localCfg = readLocalSettings();
           if (!hasRoster(hostCfg) && hasRoster(localCfg)) {
+            const payload = buildSavePayload(localCfg);
             cfgRef.current = localCfg;
             setCfg(localCfg);
-            try {
-              const res = await callHostApi('config', 'PUT', localCfg);
-              if (res?.state) {
-                store.setHostState(res.state);
-                setHostState(res.state);
-                if (res.state.config) {
-                  const merged = normalizeCfg(res.state.config);
-                  cfgRef.current = merged;
-                  setCfg(merged);
-                  writeLocalSettings(merged);
+            lastPayloadRef.current = payload;
+            const seq = ++saveSeqRef.current;
+            savingRef.current = true;
+            saveFailedRef.current = false;
+            const task = inflightRef.current.then(async () => {
+              if (seq !== saveSeqRef.current || configVersionRef.current > 0) return;
+              try {
+                const res = await callHostApi('config', 'PUT', payload);
+                if (seq !== saveSeqRef.current || configVersionRef.current > 0) return;
+                saveFailedRef.current = false;
+                if (res?.state) {
+                  store.setHostState(res.state);
+                  if (mountedRef.current) setHostState(res.state);
+                  if (res.state.config && !pendingSaveRef.current) {
+                    const merged = normalizeCfg(res.state.config);
+                    cfgRef.current = merged;
+                    if (mountedRef.current) setCfg(merged);
+                    writeLocalSettings(merged);
+                  }
                 }
+              } catch (error) {
+                if (seq !== saveSeqRef.current || configVersionRef.current > 0) return;
+                saveFailedRef.current = true;
+                if (mountedRef.current) {
+                  setSaveState({ status: 'error', at: Date.now(), error: error?.message || '本地阵容尚未同步到宿主' });
+                  showToast('本地阵容尚未同步到宿主；可在设置页点「重试」。', 'warn');
+                }
+              } finally {
+                if (seq === saveSeqRef.current) savingRef.current = false;
               }
-            } catch {
-              showToast('本地阵容尚未同步到宿主；稍后会自动重试', 'warn');
-            }
+            });
+            inflightRef.current = task;
+            await task;
           } else {
             cfgRef.current = hostCfg;
             setCfg(hostCfg);
@@ -2636,6 +3404,7 @@ window.__ModuleLoader__.load({
       );
 
       const pollHost = React.useCallback(async () => {
+        const versionAtStart = configVersionRef.current;
         try {
           const data = await callHostApi('state', 'GET', undefined, 9000);
           if (!mountedRef.current) return null;
@@ -2645,11 +3414,17 @@ window.__ModuleLoader__.load({
           if (!hydratedRef.current) {
             hydratedRef.current = true;
             await hydrateFromHost(data.config);
-          } else if (!savingRef.current && data.config) {
+          } else if (
+            !savingRef.current &&
+            !pendingSaveRef.current &&
+            !saveFailedRef.current &&
+            configVersionRef.current === versionAtStart &&
+            data.config
+          ) {
             const next = normalizeCfg(data.config);
             setCfg((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
           }
-          setBooted(true);
+          if (mountedRef.current) setBooted(true);
           return data;
         } catch (error) {
           if (!mountedRef.current) return null;
@@ -2662,22 +3437,30 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         mountedRef.current = true;
         let active = true;
-        let timer;
+        let inFlight = false;
+        let timer = 0;
         let failures = 0;
         const tick = async () => {
-          if (!active) return;
-          if (document.visibilityState !== 'hidden') {
-            const data = await pollHost();
-            failures = data ? 0 : Math.min(failures + 1, 4);
+          if (!active || inFlight) return;
+          inFlight = true;
+          try {
+            if (document.visibilityState !== 'hidden') {
+              const data = await pollHost();
+              failures = data ? 0 : Math.min(failures + 1, 4);
+            }
+          } finally {
+            inFlight = false;
           }
+          if (!active) return;
           const hasLive = store.getSnapshot().some((run) => run.activity === 'running');
           const base = hasLive ? 2000 : 6000;
           const delay = document.visibilityState === 'hidden' ? 15000 : Math.min(base * (failures > 0 ? Math.pow(2, failures) : 1), 20000);
+          clearTimeout(timer);
           timer = setTimeout(tick, delay);
         };
         tick();
         const onVisibility = () => {
-          if (document.visibilityState === 'visible') {
+          if (document.visibilityState === 'visible' && !inFlight) {
             clearTimeout(timer);
             tick();
           }
@@ -2695,28 +3478,32 @@ window.__ModuleLoader__.load({
         const payload = pendingSaveRef.current;
         if (!payload) return;
         pendingSaveRef.current = null;
+        lastPayloadRef.current = payload;
         const seq = ++saveSeqRef.current;
         savingRef.current = true;
-        setSaveState({ status: 'saving', at: 0, error: '' });
+        saveFailedRef.current = false;
+        if (mountedRef.current) setSaveState({ status: 'saving', at: 0, error: '' });
         inflightRef.current = inflightRef.current.then(async () => {
           if (seq !== saveSeqRef.current) return;
           try {
             const res = await callHostApi('config', 'PUT', payload, 12000);
             if (seq !== saveSeqRef.current) return;
+            saveFailedRef.current = false;
             if (res?.state) {
               store.setHostState(res.state);
-              setHostState(res.state);
-              if (res.state.config) {
+              if (mountedRef.current) setHostState(res.state);
+              if (res.state.config && !pendingSaveRef.current) {
                 const merged = normalizeCfg(res.state.config);
                 cfgRef.current = merged;
-                setCfg(merged);
+                if (mountedRef.current) setCfg(merged);
                 writeLocalSettings(merged);
               }
             }
-            setSaveState({ status: 'saved', at: Date.now(), error: '' });
+            if (mountedRef.current) setSaveState({ status: 'saved', at: Date.now(), error: '' });
           } catch (error) {
             if (seq !== saveSeqRef.current) return;
-            setSaveState({ status: 'error', at: Date.now(), error: error.message || '同步失败' });
+            saveFailedRef.current = true;
+            if (mountedRef.current) setSaveState({ status: 'error', at: Date.now(), error: error.message || '同步失败' });
           } finally {
             if (seq === saveSeqRef.current) savingRef.current = false;
           }
@@ -2725,24 +3512,15 @@ window.__ModuleLoader__.load({
 
       const handleSave = React.useCallback(
         (nextCfg) => {
-          const next = { ...DEFAULT_CONFIG, ...nextCfg };
-          const display = normalizeCfg(next);
+          configVersionRef.current += 1;
+          saveFailedRef.current = false;
+          const payload = buildSavePayload(nextCfg);
+          const display = normalizeCfg(nextCfg);
           cfgRef.current = display;
           setCfg(display);
           writeLocalSettings(display);
-          // 显式清空必须原样送到宿主：normalizeCfg 会把空位显示成「未配置」，
-          // 但「未配置」不是清空信号，宿主会把它当成保持原值。
-          const payload = { ...next };
-          for (const key of ['finalExpert', 'reviewer', 'workerModel']) {
-            const value = payload[key];
-            if (!value || !value.provider || !value.model) {
-              payload[key] = key === 'workerModel' ? null : { label: '', provider: '', model: '' };
-            }
-          }
-          // auto 是持久标记：即使界面持有已解析的第一位，也不要把它回写成固定路由。
-          if (payload.finalAuto === true) payload.finalExpert = { label: '', provider: '', model: '' };
-          if (payload.reviewerAuto === true) payload.reviewer = { label: '', provider: '', model: '' };
           pendingSaveRef.current = payload;
+          lastPayloadRef.current = payload;
           setSaveState({ status: 'saving', at: 0, error: '' });
           clearTimeout(saveTimerRef.current);
           saveTimerRef.current = setTimeout(flushSave, 180);
@@ -2753,24 +3531,60 @@ window.__ModuleLoader__.load({
       React.useEffect(
         () => () => {
           clearTimeout(saveTimerRef.current);
-          if (pendingSaveRef.current) {
-            callHostApi('config', 'PUT', pendingSaveRef.current).catch(() => {});
+          clearTimeout(focusTimerRef.current);
+          clearTimeout(retryTimerRef.current);
+          const pending = pendingSaveRef.current;
+          if (pending) {
             pendingSaveRef.current = null;
+            inflightRef.current = inflightRef.current
+              .then(() => callHostApi('config', 'PUT', pending))
+              .catch(() => {});
           }
         },
         [],
       );
 
-      const handleRetrySave = () => {
-        pendingSaveRef.current = cfgRef.current;
+      const handleRetrySave = React.useCallback(() => {
+        clearTimeout(saveTimerRef.current);
+        configVersionRef.current += 1;
+        saveFailedRef.current = false;
+        pendingSaveRef.current = lastPayloadRef.current || buildSavePayload(cfgRef.current);
         flushSave();
-      };
+      }, [flushSave]);
+
+      const hostReportedSessions = Array.isArray(hostState?.activeSessions);
+      const activeSessions = hostReportedSessions ? hostState.activeSessions : [];
+      const currentIsOnline = Boolean(
+        currentSessionId && (hostReportedSessions ? activeSessions.some((s) => s.id === currentSessionId) : true),
+      );
+      const targetSession = React.useMemo(() => {
+        if (currentSessionId && currentIsOnline) {
+          const found = activeSessions.find((s) => s.id === currentSessionId);
+          return { id: currentSessionId, title: found?.title || '', autoPicked: false };
+        }
+        if (pickedSessionId && activeSessions.some((s) => s.id === pickedSessionId)) {
+          const found = activeSessions.find((s) => s.id === pickedSessionId);
+          return { id: found.id, title: found.title || '', autoPicked: false };
+        }
+        if (activeSessions.length > 0) {
+          const found = activeSessions.find((s) => s.status === 'running') || activeSessions[0];
+          return { id: found.id, title: found.title || '', autoPicked: true };
+        }
+        return null;
+      }, [currentSessionId, currentIsOnline, pickedSessionId, activeSessions]);
+
+      const effectiveSessionId = targetSession?.id;
+      const selectableSessions = !currentIsOnline && activeSessions.length > 1 ? activeSessions : [];
 
       const handleSummon = async () => {
         const command = summonText.trim();
         if (!command || summonBusy) return;
-        if (!currentSessionId) {
-          showToast('当前面板未绑定会话；请在对话里输入 @专家。', 'warn');
+        if (connection.status === 'offline') {
+          showToast('当前与宿主断连，恢复后即可发起评审。', 'warn');
+          return;
+        }
+        if (!effectiveSessionId) {
+          showToast('当前没有在线会话；先打开一个对话，或直接输入 @专家。', 'warn');
           return;
         }
         if (liveGroups.length > 0) {
@@ -2779,7 +3593,7 @@ window.__ModuleLoader__.load({
         }
         setSummonBusy(true);
         try {
-          const res = await callHostApi('summon', 'POST', { sessionId: currentSessionId, command }, 20000);
+          const res = await callHostApi('summon', 'POST', { sessionId: effectiveSessionId, command }, 20000);
           if (res.ok) {
             setSummonText('');
             showToast(String(res.text || '已发起评审').split('\n')[0], 'ok');
@@ -2794,40 +3608,46 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const handleFollowup = async (group, target, question) => {
-        const targetSession = group.sessionId || currentSessionId;
-        if (!targetSession || !target || !question) {
-          showToast('当前会话不在线，无法从面板追问。', 'warn');
-          return false;
-        }
-        try {
-          const res = await callHostApi('summon', 'POST', { sessionId: targetSession, command: `ask ${target} ${question}` }, 20000);
-          if (res.ok) {
-            showToast(String(res.text || '已发送追问').split('\n')[0], 'ok');
-            await pollHost();
-            return true;
+      const handleFollowup = React.useCallback(
+        async (group, target, question) => {
+          const targetSessionId = group.sessionId || effectiveSessionId;
+          if (!targetSessionId || !target || !question) {
+            showToast('当前会话不在线，无法从面板追问。', 'warn');
+            return false;
           }
-          showToast(String(res.text || '追问未发送'), 'warn');
-          return false;
-        } catch (error) {
-          showToast(error.message || '追问未发送', 'error');
-          return false;
-        }
-      };
+          try {
+            const res = await callHostApi('summon', 'POST', { sessionId: targetSessionId, command: `ask ${target} ${question}` }, 20000);
+            if (res.ok) {
+              showToast(String(res.text || '已发送追问').split('\n')[0], 'ok');
+              await pollHost();
+              return true;
+            }
+            showToast(String(res.text || '追问未发送'), 'warn');
+            return false;
+          } catch (error) {
+            showToast(error.message || '追问未发送', 'error');
+            return false;
+          }
+        },
+        [effectiveSessionId, pollHost, showToast],
+      );
 
-      const handleStop = async (childId, targetSession) => {
-        if (!childId && !targetSession) return;
-        setStopBusy(true);
-        try {
-          await callHostApi('stop', 'POST', { childId, sessionId: targetSession || currentSessionId });
-          showToast('已发送收尾信号；专家会汇总现有证据并释放主会话。', 'ok');
-          await pollHost();
-        } catch (error) {
-          showToast(error.message || '收尾请求失败', 'error');
-        } finally {
-          setStopBusy(false);
-        }
-      };
+      const handleStop = React.useCallback(
+        async (childId, targetSessionId) => {
+          if (!childId && !targetSessionId) return;
+          setStopBusy(true);
+          try {
+            await callHostApi('stop', 'POST', { childId, sessionId: targetSessionId || effectiveSessionId });
+            showToast('已发送收尾信号；专家会汇总现有证据并释放主会话。', 'ok');
+            await pollHost();
+          } catch (error) {
+            showToast(error.message || '收尾请求失败', 'error');
+          } finally {
+            setStopBusy(false);
+          }
+        },
+        [effectiveSessionId, pollHost, showToast],
+      );
 
       const handleStopAll = async () => {
         const sessionIds = [...new Set(liveGroups.map((group) => group.sessionId).filter(Boolean))];
@@ -2844,25 +3664,26 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const handleCopyTrigger = async () => {
-        const ok = await copyText('@专家 ');
-        showToast(ok ? '已复制「@专家 」，粘贴到对话输入框即可。' : '复制失败，请手动输入 @专家。', ok ? 'ok' : 'warn');
-      };
-
-      const handleOpen = (childId) => {
-        if (childId) openSession(childId);
-      };
+      const handleOpen = React.useCallback(
+        (childId) => {
+          if (childId) openSession(childId);
+        },
+        [openSession],
+      );
 
       const handleTab = (next) => {
         if (next === activeTab) return;
         if (activeTab === 'settings') flushSave();
+        setHasSwitchedTab(true);
         setActiveTab(next);
       };
 
       const handleConfigure = () => {
+        setHasSwitchedTab(true);
         setActiveTab('settings');
         setFocusSection('draft');
-        setTimeout(() => setFocusSection(''), 600);
+        clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = setTimeout(() => setFocusSection(''), 600);
       };
 
       const handleRetryConnection = () => {
@@ -2870,50 +3691,59 @@ window.__ModuleLoader__.load({
         pollHost();
       };
 
-      const handleRetryRun = (summary) => {
-        setActiveTab('monitor');
-        if (summary) setSummonText(summary);
-        setTimeout(() => {
-          const target = document.querySelector('.ep-composer .ep-textarea');
-          try {
-            target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            target?.focus();
-          } catch {
-            /* ignore */
-          }
-        }, 80);
-      };
+      const handleRetryRun = React.useCallback(
+        (summary) => {
+          setActiveTab((prev) => {
+            if (prev !== 'monitor') setHasSwitchedTab(true);
+            return 'monitor';
+          });
+          if (summary) setSummonText(summary);
+          clearTimeout(retryTimerRef.current);
+          retryTimerRef.current = setTimeout(() => {
+            const target = document.querySelector('.ep-composer .ep-textarea');
+            smoothScrollTo(target, reduced, 'center');
+            try {
+              target?.focus();
+            } catch {
+              /* ignore */
+            }
+          }, 80);
+        },
+        [reduced],
+      );
 
       const groups = React.useMemo(() => groupRuns(allRuns, hostState?.runGroups), [allRuns, hostState?.runGroups]);
       const liveGroups = groups.filter((group) => group.isLive);
       const historyGroups = groups.filter((group) => !group.isLive);
-      const sessionGroups = groups.filter((group) => currentSessionId && group.sessionId === currentSessionId);
+      const sessionGroups = groups.filter((group) => effectiveSessionId && group.sessionId === effectiveSessionId);
       const sessionHistory = sessionGroups.filter((group) => !group.isLive);
       const allHistory = historyGroups;
-      const effectiveScope = scope === 'auto' ? (sessionGroups.length > 0 ? 'session' : 'all') : scope;
+      const hasMultiSessionHistory = Boolean(effectiveSessionId && allHistory.length > sessionHistory.length);
+      const effectiveScope = !hasMultiSessionHistory
+        ? 'all'
+        : scope === 'auto'
+          ? sessionHistory.length > 0
+            ? 'session'
+            : 'all'
+          : scope;
       const effectiveGroups = effectiveScope === 'session' ? sessionGroups : groups;
       const displayedHistory = effectiveScope === 'session' ? sessionHistory : allHistory;
       const rosterReady = hasRoster(cfg);
       const liveCount = liveGroups.length;
-      const first = (cfg.panelists || [])[0];
-      const reviewer = cfg.reviewer && cfg.reviewer.model ? cfg.reviewer : first;
-      const finalExpert = cfg.finalExpert && cfg.finalExpert.model ? cfg.finalExpert : first;
       const hostUnknown = connection.status === 'offline' && !hostState;
       const subtitle = hostUnknown
         ? '未连接到 DSH 宿主；恢复后会自动刷新阵容与评审进度。'
         : !rosterReady
-        ? '先配置阵容；系统不会预置任何模型。'
-        : liveCount > 0
-          ? `${liveCount} 个评审批次正在运行 · 步数与有效工时收口保护已开启`
-          : cfg.enableArbiter !== false
-          ? '流程 ① 取证 → ② 互审 → ③ 终裁（终裁可在设置关闭）'
-          : '流程 ① 取证 → ② 互审（终裁已关闭）';
-      const scopeItems = currentSessionId
-        ? [
-            { id: 'session', label: '本会话', count: sessionHistory.length },
-            { id: 'all', label: '全部', count: allHistory.length },
-          ]
-        : [{ id: 'all', label: '全部', count: allHistory.length }];
+          ? '先选至少 1 位取证专家；系统不会预置任何模型。'
+          : liveCount > 0
+            ? `${liveCount} 个评审批次进行中 · 步数与有效工时收口保护已开启`
+            : cfg.enableArbiter !== false
+              ? '① 独立取证 → ② 交叉互审 → ③ 终裁定稿'
+              : '① 独立取证 → ② 交叉互审（终裁已关闭）';
+      const scopeItems = [
+        { id: 'session', label: '本会话', count: sessionHistory.length },
+        { id: 'all', label: '全部', count: allHistory.length },
+      ];
 
       const header = h(
         'header',
@@ -2927,29 +3757,10 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'ep-head-right' },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: `ep-roster-summary${rosterReady ? '' : ' ep-roster-summary-empty'}`,
-              onClick: handleConfigure,
-              title: '打开设置调整阵容',
-              'aria-label': rosterReady
-                ? `阵容：${(cfg.panelists || []).length} 位取证，互审 ${reviewer?.label || '未配置'}，${cfg.enableArbiter !== false ? `终裁 ${finalExpert?.label || '未配置'}` : '终裁已关闭'}。打开设置调整。`
-                : '未配置阵容，打开设置',
-            },
-            h(Icon, { name: rosterReady ? 'users' : 'alert', size: 14 }),
-            hostUnknown
-              ? h('span', null, '连接中断')
-              : rosterReady
-                ? h('span', null, `${(cfg.panelists || []).length} 位取证`, h('span', { className: 'ep-roster-summary-extra' }, ` · ${reviewer?.label || '互审'} · ${cfg.enableArbiter !== false ? finalExpert?.label || '终裁' : '终裁关闭'}`))
-                : h('span', null, '未配置阵容'),
-            h(Icon, { name: 'chevronRight', size: 12, className: 'ep-roster-summary-chevron' }),
-          ),
           h(SegmentedControl, {
             items: [
               { id: 'monitor', label: '运行', badge: liveCount > 0 ? String(liveCount) : undefined },
-              { id: 'settings', label: '设置', dot: !rosterReady },
+              { id: 'settings', label: '设置', dot: !rosterReady && !hostUnknown },
             ],
             value: activeTab,
             onChange: handleTab,
@@ -2973,118 +3784,131 @@ window.__ModuleLoader__.load({
             : hostUnknown
               ? h('div', { className: 'ep-state-center' }, h(DisconnectedState, { error: connection.error, onRetry: handleRetryConnection }))
               : !rosterReady
-                ? h('div', { className: 'ep-state-center' }, h(EmptyRoster, { hostCatalog, onConfigure: handleConfigure, onReload: hostCatalog.reload, arbiterEnabled: cfg.enableArbiter !== false }))
-              : h(
-                  React.Fragment,
-                  null,
-                  liveGroups.length > 1
-                    ? h(LiveStrip, { groups: liveGroups, onStopAll: handleStopAll, busy: stopBusy })
-                    : liveGroups.length === 0
-                      ? h(RunComposer, {
-                        cfg,
-                        text: summonText,
-                        onText: setSummonText,
-                        onSubmit: handleSummon,
-                        busy: summonBusy,
-                        disabledReason: currentSessionId ? '' : '当前面板未绑定会话；请在对话里输入 @专家。',
-                        onCopyTrigger: handleCopyTrigger,
-                        onOpenSettings: handleConfigure,
-                      })
-                      : h('div', { className: 'ep-live-note', role: 'status' }, h('span', { className: 'ep-live-dot' }), '当前批次进行中；完成后可继续发起。'),
-                  liveGroups.length > 0
-                    ? h(
-                        'div',
-                        { className: 'ep-live-runs' },
-                        ...liveGroups.map((group) =>
-                          h(RunCard, {
-                            key: group.runId,
-                            group,
+                ? h(
+                    'div',
+                    { className: 'ep-state-center' },
+                    h(EmptyRoster, {
+                      hostCatalog,
+                      onConfigure: handleConfigure,
+                      onReload: hostCatalog.reload,
+                      arbiterEnabled: cfg.enableArbiter !== false,
+                      hasSwitchedTab,
+                    }),
+                  )
+                : h(
+                    'div',
+                    { className: `ep-monitor${hasSwitchedTab ? ' ep-view-from-left' : ' ep-content-in'}` },
+                    liveGroups.length > 1
+                      ? h(LiveStrip, { groups: liveGroups, onStopAll: handleStopAll, busy: stopBusy })
+                      : liveGroups.length === 0
+                        ? h(RunComposer, {
                             cfg,
-                            live: true,
-                            currentSessionId,
-                            onOpen: handleOpen,
-                            onStop: handleStop,
-                            onStopAll: handleStopAll,
-                            onFollowup: handleFollowup,
-                            onCopy: copyText,
-                            onRetry: handleRetryRun,
-                            toast,
-                          }),
-                        ),
-                      )
-                    : null,
-                  historyGroups.length > 0
-                    ? h(
-                        React.Fragment,
-                        null,
-                        h(RunStats, { groups: effectiveGroups, scope: effectiveScope }),
-                        h(
+                            text: summonText,
+                            onText: setSummonText,
+                            onSubmit: handleSummon,
+                            busy: summonBusy,
+                            disabledReason:
+                              connection.status === 'offline'
+                                ? '当前与宿主断连，恢复后即可发起评审。'
+                                : effectiveSessionId
+                                  ? ''
+                                  : '暂无在线会话；先打开一个对话，或在对话里直接输入 @专家。',
+                            targetSession,
+                            selectableSessions,
+                            onSelectSession: setPickedSessionId,
+                            onOpenSettings: handleConfigure,
+                            toast: toastApi,
+                          })
+                        : null,
+                    liveGroups.length > 0
+                      ? h(
                           'div',
-                          { className: 'ep-history-head' },
-                          h(FilterTabs, { items: scopeItems, value: effectiveScope, onChange: setScope, ariaLabel: '评审记录范围' }),
-                          h(
-                            'span',
-                            { className: 'ep-history-hint' },
-                            effectiveScope === 'session' && sessionHistory.length === 0 && allHistory.length > 0
-                              ? `其他会话有 ${allHistory.length} 条记录`
-                              : liveGroups.length > 0
-                                ? '运行中的批次不计入历史'
-                                : '',
-                          ),
-                        ),
-                        displayedHistory.length > 0
-                          ? h(
-                              'div',
-                              { className: 'ep-history' },
-                              ...displayedHistory.map((group) =>
-                                h(RunCard, {
-                                  key: group.runId,
-                                  group,
-                                  cfg,
-                                  live: false,
-                                  currentSessionId,
-                                  onOpen: handleOpen,
-                                  onStop: handleStop,
-                                  onStopAll: handleStopAll,
-                                  onFollowup: handleFollowup,
-                                  onCopy: copyText,
-                                  onRetry: handleRetryRun,
-                                  toast,
-                                }),
-                              ),
-                            )
-                          : h(EmptyHistory, {
-                              scope: effectiveScope,
-                              hasSession: Boolean(currentSessionId),
-                              onFocusComposer: () => {
-                                const target = document.querySelector('.ep-composer .ep-textarea');
-                                try {
-                                  target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                  target?.focus();
-                                } catch {
-                                  /* ignore */
-                                }
-                              },
-                              onCopyTrigger: handleCopyTrigger,
+                          { className: 'ep-live-runs', id: 'ep-live-runs' },
+                          ...liveGroups.map((group) =>
+                            h(RunCard, {
+                              key: group.runId,
+                              group,
+                              cfg,
+                              live: true,
+                              hasLive: true,
+                              currentSessionId: effectiveSessionId,
+                              stopBusy,
+                              onOpen: handleOpen,
+                              onStop: handleStop,
+                              onFollowup: handleFollowup,
+                              onRetry: handleRetryRun,
+                              toast: toastApi,
                             }),
-                      )
-                    : liveGroups.length === 0
-                      ? h(EmptyHistory, {
-                          scope: effectiveScope,
-                          hasSession: Boolean(currentSessionId),
-                          onFocusComposer: () => {
-                            const target = document.querySelector('.ep-composer .ep-textarea');
-                            try {
-                              target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                              target?.focus();
-                            } catch {
-                              /* ignore */
-                            }
-                          },
-                          onCopyTrigger: handleCopyTrigger,
-                        })
+                          ),
+                        )
                       : null,
-                );
+                    historyGroups.length > 0
+                      ? h(
+                          React.Fragment,
+                          null,
+                          h(RunStats, { groups: effectiveGroups }),
+                          hasMultiSessionHistory || liveGroups.length > 0
+                            ? h(
+                                'div',
+                                { className: 'ep-history-head' },
+                                hasMultiSessionHistory
+                                  ? h(FilterTabs, {
+                                      items: scopeItems,
+                                      value: effectiveScope,
+                                      onChange: (nextScope) => {
+                                        setScope(nextScope);
+                                        setHistoryLimit(20);
+                                      },
+                                      ariaLabel: '评审记录范围',
+                                    })
+                                  : h('span', { className: 'ep-history-label' }, '历史记录'),
+                                liveGroups.length > 0 ? h('span', { className: 'ep-history-hint' }, '运行中的批次不计入历史') : null,
+                              )
+                            : null,
+                          displayedHistory.length > 0
+                            ? h(
+                                'div',
+                                { key: effectiveScope, className: 'ep-history ep-content-in' },
+                                ...displayedHistory.slice(0, historyLimit).map((group) =>
+                                  h(RunCard, {
+                                    key: group.runId,
+                                    group,
+                                    cfg,
+                                    live: false,
+                                    hasLive: liveGroups.length > 0,
+                                    currentSessionId: effectiveSessionId,
+                                    stopBusy,
+                                    onOpen: handleOpen,
+                                    onStop: handleStop,
+                                    onFollowup: handleFollowup,
+                                    onRetry: handleRetryRun,
+                                    toast: toastApi,
+                                  }),
+                                ),
+                                displayedHistory.length > historyLimit
+                                  ? h(
+                                      'div',
+                                      { className: 'ep-history-more' },
+                                      h(Button, {
+                                        variant: 'ghost',
+                                        size: 'sm',
+                                        icon: 'chevron',
+                                        onClick: () => setHistoryLimit((n) => n + 20),
+                                        children: `显示更早的 ${Math.min(20, displayedHistory.length - historyLimit)} 条（剩余 ${displayedHistory.length - historyLimit} 条）`,
+                                      }),
+                                    )
+                                  : null,
+                              )
+                            : h(EmptyHistory, {
+                                scope: effectiveScope,
+                                otherCount: allHistory.length,
+                                onShowAll: () => setScope('all'),
+                              }),
+                        )
+                      : liveGroups.length === 0
+                        ? h(EmptyHistory, { scope: effectiveScope })
+                        : null,
+                  );
 
       return h(
         'div',
@@ -3096,7 +3920,7 @@ window.__ModuleLoader__.load({
           header,
           hostUnknown ? null : h(ConnectionBanner, { status: connection.status, error: connection.error, onRetry: handleRetryConnection }),
           body,
-          h(Toast, { toast, onDismiss: dismissToast }),
+          h(Toast, { toast, onDismiss: dismissToast, onPause: pauseToast, onResume: resumeToast }),
         ),
       );
     }
@@ -3135,13 +3959,14 @@ window.__ModuleLoader__.load({
             map.set(run.childId, {
               ...prev,
               ...run,
-              activity: run.activity === 'running' || prev.activity === 'running' ? 'running' : run.activity || prev.activity,
+              activity: prev.activity || run.activity,
+              route: prev.route || run.route || '',
               steps: Math.max(prev.steps || 0, run.steps || 0),
               totalTokens: Math.max(prev.totalTokens || 0, run.totalTokens || 0),
               outputTokens: Math.max(prev.outputTokens || 0, run.outputTokens || 0),
               durationMs: Math.max(prev.durationMs || 0, run.durationMs || 0),
-              promptPreview: run.promptPreview || prev.promptPreview || '',
-              responsePreview: run.responsePreview || prev.responsePreview || '',
+              promptPreview: prev.promptPreview || run.promptPreview || '',
+              responsePreview: prev.responsePreview || run.responsePreview || '',
               teamMemberName: run.teamMemberName || prev.teamMemberName || '',
               teamTasks: (run.teamTasks && run.teamTasks.length > 0 ? run.teamTasks : prev.teamTasks) || [],
               runId: prev.runId || run.runId || '',
@@ -3409,8 +4234,8 @@ window.__ModuleLoader__.load({
 /* ──────────────────────────────────────────────────────────────
    DSH 专家团 · 一套语言
    间距 4/8/12/16/24/32 · 字号 10.5/11.5/12.5/14.5/20
-   圆角 8/10/14/999 · 单主色 indigo + 语义色
-   动效 token：4 个时长 · 三条曲线 · 三档位移
+   圆角 8/10/14/999 · 统一语义色（Indigo 进行中 / Emerald 完成 / Amber 警告 / Red 异常）
+   动效 token：4 档时长（90/160/240/360ms）· 4 条曲线 · 3 档位移（4/8/12px）
    ────────────────────────────────────────────────────────────── */
 
 .ep-scroll-shell{
@@ -3419,41 +4244,49 @@ window.__ModuleLoader__.load({
   overscroll-behavior:contain;
   -webkit-overflow-scrolling:touch;
   scrollbar-gutter:stable;
+  --ep-accent:#5b6cff;
+  --ep-accent-ink:#8593ff;
+  --ep-accent-strong:#4f5ff0;
+  --ep-accent-hover:#4353e3;
+  --ep-accent-soft:color-mix(in srgb,#5b6cff 15%,transparent);
+  --ep-link:#93a0ff;
+  --ep-ok:#34d399;
+  --ep-ok-fill:#059669;
+  --ep-warn:#fbbf24;
+  --ep-warn-fill:#d97706;
+  --ep-err:#f87171;
+  --ep-err-fill:#dc2626;
+  --ep-base:var(--dsw-alias-bg-base,#09090b);
+  --ep-surface:var(--dsw-alias-bg-layer-1,#18181b);
+  --ep-surface-2:var(--dsw-alias-bg-layer-2,#27272a);
+  --ep-fg:var(--dsw-alias-label-primary,#ececef);
+  --ep-fg-2:var(--dsw-alias-label-secondary,#b4b4bd);
+  --ep-fg-3:color-mix(in srgb,var(--dsw-alias-label-tertiary,#71717a) 40%,var(--dsw-alias-label-secondary,#a1a1aa));
+  --ep-line:color-mix(in srgb,var(--dsw-alias-border-l1,#3f3f46) 58%,transparent);
+  --ep-line-strong:color-mix(in srgb,var(--dsw-alias-border-l1,#3f3f46) 90%,transparent);
+  --ep-mono:'SF Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --ep-dur-xs:90ms;
+  --ep-dur-sm:160ms;
+  --ep-dur-md:240ms;
+  --ep-dur-lg:360ms;
+  --ep-ease-out:cubic-bezier(.22,1,.36,1);
+  --ep-ease-spring:cubic-bezier(.32,1.28,.56,1);
+  --ep-ease-io:cubic-bezier(.4,0,.2,1);
+  --ep-ease-exit:cubic-bezier(.4,0,1,1);
+  --ep-dist-xs:4px;
+  --ep-dist-sm:8px;
+  --ep-dist-md:12px;
+  background:var(--ep-base);
+  color:var(--ep-fg);
 }
 
 .ep-panel{
   min-height:100%;
-  --ep-accent:#5b6cff;
-  --ep-accent-strong:#4f5ff0;
-  --ep-accent-soft:color-mix(in srgb,#5b6cff 13%,transparent);
-  --ep-link:color-mix(in srgb,var(--ep-accent) 78%,var(--ep-fg));
-  --ep-ok:#10b981;
-  --ep-warn:#f59e0b;
-  --ep-err:#ef4444;
-  --ep-base:var(--dsw-alias-bg-base,#09090b);
-  --ep-surface:var(--dsw-alias-bg-layer-1,#18181b);
-  --ep-surface-2:var(--dsw-alias-bg-layer-2,#27272a);
-  --ep-fg:var(--dsw-alias-label-primary,#e4e4e7);
-  --ep-fg-2:var(--dsw-alias-label-secondary,#a1a1aa);
-  --ep-fg-3:color-mix(in srgb,var(--dsw-alias-label-tertiary,#71717a) 58%,var(--dsw-alias-label-secondary,#a1a1aa));
-  --ep-line:color-mix(in srgb,var(--dsw-alias-border-l1,#3f3f46) 58%,transparent);
-  --ep-line-strong:color-mix(in srgb,var(--dsw-alias-border-l1,#3f3f46) 88%,transparent);
-  --ep-mono:'SF Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
-  --ep-dur-xs:100ms;
-  --ep-dur-sm:180ms;
-  --ep-dur-md:260ms;
-  --ep-dur-lg:380ms;
-  --ep-ease-out:cubic-bezier(.22,1,.36,1);
-  --ep-ease-io:cubic-bezier(.4,0,.2,1);
-  --ep-ease-exit:cubic-bezier(.3,0,.8,.15);
-  --ep-dist-xs:4px;
-  --ep-dist-sm:8px;
-  --ep-dist-md:14px;
   color:var(--ep-fg);
   font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Segoe UI',sans-serif;
   font-size:12.5px;line-height:1.6;
   padding:26px 24px 48px;
-  display:flex;flex-direction:column;gap:20px;
+  display:flex;flex-direction:column;gap:18px;
   max-width:980px;margin:0 auto;min-width:0;
   font-feature-settings:'tnum' 1;
   -webkit-font-smoothing:antialiased;
@@ -3462,7 +4295,9 @@ window.__ModuleLoader__.load({
 
 .ep-panel *{box-sizing:border-box}
 .ep-panel button,.ep-panel input,.ep-panel textarea,.ep-panel select{font-family:inherit}
-.ep-panel :focus-visible{outline:2px solid color-mix(in srgb,var(--ep-accent) 75%,transparent);outline-offset:2px}
+.ep-panel :focus-visible{outline:2px solid color-mix(in srgb,var(--ep-accent) 78%,transparent);outline-offset:2px}
+
+.ep-monitor{display:flex;flex-direction:column;gap:16px;min-width:0}
 
 /* ── 页头 ────────────────────────────────────────────── */
 .ep-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;min-width:0}
@@ -3470,56 +4305,50 @@ window.__ModuleLoader__.load({
 .ep-mark{
   width:34px;height:34px;border-radius:11px;flex:none;display:grid;place-items:center;
   color:#fff;background:linear-gradient(145deg,#6d7cff,#4f5ff0 55%,#3d4bd6);
-  box-shadow:0 6px 18px color-mix(in srgb,#5b6cff 26%,transparent),inset 0 1px 0 rgba(255,255,255,.24);
+  box-shadow:0 6px 18px color-mix(in srgb,#5b6cff 24%,transparent),inset 0 1px 0 rgba(255,255,255,.24);
 }
 .ep-brand-copy{min-width:0}
 .ep-brand-copy h1{margin:0;font-size:20px;font-weight:650;letter-spacing:-.02em;line-height:1.3}
-.ep-brand-copy p{margin:3px 0 0;color:var(--ep-fg-2);opacity:.86;text-wrap:balance;font-size:12.5px;line-height:1.55;max-width:62ch}
+.ep-brand-copy p{margin:3px 0 0;color:var(--ep-fg-2);opacity:.88;text-wrap:balance;font-size:12.5px;line-height:1.55;max-width:62ch}
 .ep-head-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
-.ep-roster-summary{
-  display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;
-  border:1px solid var(--ep-line);border-radius:999px;background:transparent;color:var(--ep-fg-2);
-  font-size:11.5px;cursor:pointer;max-width:100%;min-width:0;
-  transition:background var(--ep-dur-sm) var(--ep-ease-io),border-color var(--ep-dur-sm) var(--ep-ease-io),color var(--ep-dur-sm) var(--ep-ease-io);
-}
-.ep-roster-summary span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ep-roster-summary-extra{color:var(--ep-fg-2);opacity:.8;font-weight:400}
-.ep-roster-summary-chevron{color:var(--ep-fg-3);opacity:.7;flex:none}
-.ep-roster-summary-empty{color:var(--ep-warn);border-color:color-mix(in srgb,var(--ep-warn) 36%,transparent);background:color-mix(in srgb,var(--ep-warn) 7%,transparent)}
 
-/* ── 分段控件 ────────────────────────────────────────── */
+/* ── 分段控件（GPU clip-path 滑块，内凹槽 + 实色浮片无截断描边） */
 .ep-seg{
   position:relative;display:inline-flex;align-items:center;gap:2px;
-  padding:2px;border-radius:9px;background:var(--ep-surface);border:1px solid var(--ep-line);
-  flex:none;isolation:isolate;
+  padding:2px;border-radius:9px;
+  background:color-mix(in srgb,var(--ep-base) 72%,var(--ep-surface));
+  border:1px solid var(--ep-line);
+  flex:none;isolation:isolate;contain:layout style;
 }
 .ep-seg-indicator{
-  position:absolute;top:2px;bottom:2px;left:0;border-radius:7px;
-  background:var(--ep-surface-2);box-shadow:0 1px 2px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.05);
-  transition:transform var(--ep-dur-sm) var(--ep-ease-out),width var(--ep-dur-sm) var(--ep-ease-out),opacity var(--ep-dur-xs);
-  z-index:0;
+  position:absolute;inset:2px;border-radius:7px;
+  background:var(--ep-surface-2);
+  z-index:0;pointer-events:none;
+}
+.ep-seg-indicator-anim{
+  transition:clip-path var(--ep-dur-md) var(--ep-ease-out),opacity var(--ep-dur-xs) var(--ep-ease-io);
 }
 .ep-seg-btn{
   position:relative;z-index:1;border:none;background:transparent;color:var(--ep-fg-2);
   height:26px;padding:0 11px;border-radius:7px;font-size:12px;font-weight:500;cursor:pointer;
-  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
-  transition:color var(--ep-dur-sm) var(--ep-ease-io);
+  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;user-select:none;
+  transition:color var(--ep-dur-sm) var(--ep-ease-io),transform var(--ep-dur-xs) var(--ep-ease-out);
 }
+.ep-seg-btn:active{transform:scale(.97)}
 .ep-seg-btn-active{color:var(--ep-fg);font-weight:600}
 .ep-seg-badge{
   min-width:16px;height:16px;padding:0 5px;border-radius:999px;display:inline-grid;place-items:center;
-  background:color-mix(in srgb,var(--ep-ok) 18%,transparent);color:var(--ep-ok);
+  background:var(--ep-accent-soft);color:var(--ep-accent-ink);
   font-size:10px;font-weight:650;font-variant-numeric:tabular-nums;
 }
-.ep-seg-dot{width:5px;height:5px;border-radius:999px;background:var(--ep-warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-warn) 14%,transparent)}
+.ep-seg-dot{width:5px;height:5px;border-radius:999px;background:var(--ep-warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-warn) 16%,transparent)}
 .ep-seg-small .ep-seg-btn{height:24px;padding:0 9px;font-size:11.5px}
 
 /* ── 连接横幅 ────────────────────────────────────────── */
 .ep-connection{
   display:flex;align-items:flex-start;gap:9px;padding:9px 12px;border-radius:10px;
-  background:color-mix(in srgb,var(--ep-err) 8%,transparent);
-  border:1px solid color-mix(in srgb,var(--ep-err) 24%,transparent);color:var(--ep-err);
-  animation:ep-rise-in var(--ep-dur-md) var(--ep-ease-out) both;
+  background:color-mix(in srgb,var(--ep-err) 9%,transparent);
+  border:1px solid color-mix(in srgb,var(--ep-err) 26%,transparent);color:var(--ep-err);
 }
 .ep-connection-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1;color:var(--ep-fg-2)}
 .ep-connection-copy strong{color:var(--ep-err);font-size:12px;font-weight:600}
@@ -3531,85 +4360,104 @@ window.__ModuleLoader__.load({
   background:linear-gradient(180deg,color-mix(in srgb,var(--ep-accent) 5%,var(--ep-surface)),var(--ep-surface));
   border:1px solid color-mix(in srgb,var(--ep-accent) 18%,var(--ep-line));
   box-shadow:0 1px 2px rgba(0,0,0,.04);
+  transition:border-color var(--ep-dur-sm) var(--ep-ease-io);
 }
+.ep-composer:focus-within{border-color:color-mix(in srgb,var(--ep-accent) 42%,var(--ep-line))}
 .ep-composer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .ep-composer-title{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:620;color:var(--ep-fg)}
-.ep-composer-title svg{color:var(--ep-accent)}
+.ep-composer-title svg{color:var(--ep-accent-ink)}
 .ep-composer-preset{
   display:inline-flex;align-items:center;gap:4px;border:none;background:transparent;color:var(--ep-fg-3);
-  font-size:11px;cursor:pointer;padding:3px 5px;border-radius:6px;max-width:100%;overflow:hidden;
-  transition:background var(--ep-dur-xs),color var(--ep-dur-xs);
+  font-size:11px;cursor:pointer;padding:3px 6px;border-radius:6px;max-width:100%;overflow:hidden;
+  transition:background var(--ep-dur-xs) var(--ep-ease-io),color var(--ep-dur-xs) var(--ep-ease-io),transform var(--ep-dur-xs) var(--ep-ease-out);
 }
+.ep-composer-preset:active{transform:scale(.98)}
 .ep-composer-preset span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22ch}
+.ep-composer-arrow{opacity:.55;flex:none}
+.ep-composer-preset-chevron{opacity:.6;flex:none;transition:transform var(--ep-dur-sm) var(--ep-ease-out)}
 .ep-composer-off{color:var(--ep-warn)!important}
 .ep-composer-body{display:flex;align-items:flex-end;gap:10px;min-width:0}
 .ep-textarea{
-  flex:1;min-width:0;min-height:52px;max-height:140px;resize:none;
+  flex:1;min-width:0;min-height:48px;max-height:160px;resize:none;overflow-y:auto;
   background:var(--ep-base);border:1px solid var(--ep-line);border-radius:10px;
   color:var(--ep-fg);padding:9px 11px;font-size:12.5px;line-height:1.55;
   transition:border-color var(--ep-dur-sm) var(--ep-ease-io),box-shadow var(--ep-dur-sm) var(--ep-ease-io);
 }
 .ep-textarea::placeholder{color:var(--ep-fg-3)}
-.ep-textarea:focus{outline:none;border-color:color-mix(in srgb,var(--ep-accent) 60%,var(--ep-line));box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-accent) 13%,transparent)}
+.ep-textarea:focus{outline:none;border-color:color-mix(in srgb,var(--ep-accent) 62%,var(--ep-line));box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-accent) 14%,transparent)}
 .ep-composer-actions{display:flex;align-items:center;gap:6px;flex:none;padding-bottom:1px}
-.ep-composer-hint{margin:0;color:var(--ep-fg-2);font-size:10.5px;display:flex;align-items:center;gap:4px;min-height:14px;opacity:.82}
+.ep-composer-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ep-composer-hint{margin:0;color:var(--ep-fg-3);font-size:10.5px;display:flex;align-items:center;gap:4px;min-height:14px}
 .ep-composer-hint-warn{color:var(--ep-warn)}
+.ep-session-picker{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;color:var(--ep-fg-3)}
+.ep-session-select{
+  height:24px;padding:0 8px;border:1px solid var(--ep-line);border-radius:6px;
+  background:var(--ep-base);color:var(--ep-fg-2);font-size:10.5px;max-width:200px;cursor:pointer;
+}
 
-/* ── 运行横幅 ────────────────────────────────────────── */
+/* ── 多批次运行横幅（与进行中品牌色 Indigo 一致）──────── */
 .ep-live-strip{
   display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;
-  background:color-mix(in srgb,var(--ep-ok) 8%,var(--ep-surface));
-  border:1px solid color-mix(in srgb,var(--ep-ok) 24%,var(--ep-line));
+  background:color-mix(in srgb,var(--ep-accent) 8%,var(--ep-surface));
+  border:1px solid color-mix(in srgb,var(--ep-accent) 26%,var(--ep-line));
 }
 .ep-live-dot{width:7px;height:7px;border-radius:999px;background:var(--ep-accent);flex:none;position:relative}
-.ep-live-dot::after{content:'';position:absolute;inset:-4px;border-radius:999px;border:1px solid var(--ep-accent);opacity:.35;animation:ep-pulse 2.4s var(--ep-ease-io) infinite}
+.ep-live-dot::after{content:'';position:absolute;inset:-4px;border-radius:999px;border:1.5px solid var(--ep-accent);opacity:.4;animation:ep-halo 2.2s var(--ep-ease-io) infinite;pointer-events:none}
 .ep-live-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
-.ep-live-copy strong{font-size:12px;font-weight:600;color:var(--ep-ok)}
+.ep-live-copy strong{font-size:12px;font-weight:600;color:var(--ep-accent-ink)}
 .ep-live-copy span{font-size:11px;color:var(--ep-fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ep-live-actions{display:flex;align-items:center;gap:6px;flex:none;flex-wrap:wrap}
 
 /* ── 运行卡 ──────────────────────────────────────────── */
 .ep-live-runs,.ep-history{display:flex;flex-direction:column;gap:12px;min-width:0}
+.ep-history-more{display:flex;justify-content:center;padding:4px 0 8px}
 .ep-run{
   display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:14px;
   background:var(--ep-surface);border:1px solid var(--ep-line);
   contain:layout style;min-width:0;
   transition:border-color var(--ep-dur-sm) var(--ep-ease-io),background var(--ep-dur-sm) var(--ep-ease-io);
 }
-.ep-run-live{border-color:color-mix(in srgb,var(--ep-accent) 30%,var(--ep-line));background:linear-gradient(180deg,color-mix(in srgb,var(--ep-accent) 4%,var(--ep-surface)),var(--ep-surface))}
+.ep-run-live{border-color:color-mix(in srgb,var(--ep-accent) 32%,var(--ep-line));background:linear-gradient(180deg,color-mix(in srgb,var(--ep-accent) 4.5%,var(--ep-surface)),var(--ep-surface))}
 .ep-run-error{border-color:color-mix(in srgb,var(--ep-err) 30%,var(--ep-line))}
 .ep-run-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;min-width:0}
 .ep-run-head-main{min-width:0;flex:1}
 .ep-run-title-row{display:flex;align-items:center;gap:8px;min-width:0}
-.ep-run-title-row .ep-status-dot{transform:translateY(1px)}
-.ep-run-degraded-note{display:flex;align-items:center;gap:5px;margin:2px 0 0;padding-left:2px;color:var(--ep-warn);font-size:10.5px;line-height:1.5}
+.ep-run-title-row .ep-status-dot{transform:translateY(.5px)}
+.ep-run-degraded-note{display:flex;align-items:center;gap:5px;margin:0;padding-left:2px;color:var(--ep-warn);font-size:10.5px;line-height:1.5}
 .ep-run-title{margin:0;font-size:14.5px;font-weight:620;letter-spacing:-.01em;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ep-run-elapsed{font-size:11px;color:var(--ep-fg-3);font-family:var(--ep-mono);font-variant-numeric:tabular-nums;flex:none}
-.ep-run-subtitle{margin:3px 0 0;color:var(--ep-fg-2);opacity:.82;font-size:11.5px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:72ch}
+.ep-run-subtitle{margin:3px 0 0;color:var(--ep-fg-2);opacity:.86;font-size:11.5px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:72ch}
 .ep-run-head-meta{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none;max-width:42%}
-.ep-run-meta{font-size:10.5px;color:color-mix(in srgb,var(--ep-fg-2) 72%,var(--ep-fg-3));font-family:var(--ep-mono);font-variant-numeric:tabular-nums;text-align:right;line-height:1.5}
+.ep-run-meta{font-size:10.5px;color:var(--ep-fg-3);font-family:var(--ep-mono);font-variant-numeric:tabular-nums;text-align:right;line-height:1.5}
 
-/* ── 三阶段 ──────────────────────────────────────────── */
+/* ── 三阶段（带平滑进度连接线）───────────────────────── */
 .ep-stages{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;min-width:0}
-.ep-stage{position:relative;padding-top:18px;min-width:0}
-.ep-stage::before{content:'';position:absolute;top:7px;left:10px;right:-10px;height:1px;background:var(--ep-line)}
-.ep-stage:last-child::before{display:none}
-.ep-stage-done::before{background:color-mix(in srgb,var(--ep-ok) 45%,var(--ep-line))}
-.ep-stage-running::before{background:linear-gradient(90deg,var(--ep-accent),var(--ep-line))}
-.ep-stage-degraded::before{background:linear-gradient(90deg,var(--ep-warn),var(--ep-line))}
+.ep-stage{position:relative;padding-top:24px;min-width:0}
+.ep-stage::before,.ep-stage::after{content:'';position:absolute;top:9.5px;left:22px;right:-8px;height:1.5px;border-radius:999px}
+.ep-stage::before{background:var(--ep-line)}
+.ep-stage::after{background:var(--ep-ok-fill);transform:scaleX(0);transform-origin:left center;transition:transform var(--ep-dur-lg) var(--ep-ease-out),background var(--ep-dur-sm) var(--ep-ease-io)}
+.ep-stage:last-child::before,.ep-stage:last-child::after{display:none}
+.ep-stage-done::after{transform:scaleX(1);background:color-mix(in srgb,var(--ep-ok-fill) 62%,var(--ep-line))}
+.ep-stage-running::after{transform:scaleX(.52);background:var(--ep-accent)}
+.ep-stage-degraded::after{transform:scaleX(1);background:color-mix(in srgb,var(--ep-warn-fill) 65%,var(--ep-line))}
 .ep-stage-node{
   position:absolute;top:0;left:0;width:20px;height:20px;border-radius:999px;
   display:grid;place-items:center;font-size:10px;font-weight:650;line-height:1;
   background:var(--ep-surface);border:1px solid var(--ep-line);color:var(--ep-fg-3);
   transition:background var(--ep-dur-sm) var(--ep-ease-io),border-color var(--ep-dur-sm) var(--ep-ease-io),color var(--ep-dur-sm) var(--ep-ease-io),transform var(--ep-dur-sm) var(--ep-ease-out);
 }
-.ep-stage-done .ep-stage-node{background:var(--ep-ok);border-color:var(--ep-ok);color:#fff}
-.ep-stage-running .ep-stage-node{background:var(--ep-accent);border-color:var(--ep-accent);color:#fff;box-shadow:0 0 0 4px color-mix(in srgb,var(--ep-accent) 12%,transparent)}
-.ep-stage-failed .ep-stage-node,.ep-stage-error .ep-stage-node{background:var(--ep-err);border-color:var(--ep-err);color:#fff}
-.ep-stage-interrupted .ep-stage-node,.ep-stage-degraded .ep-stage-node{background:var(--ep-warn);border-color:var(--ep-warn);color:#fff}
+.ep-stage-done .ep-stage-node{background:var(--ep-ok-fill);border-color:var(--ep-ok-fill);color:#fff}
+.ep-stage-running .ep-stage-node{background:var(--ep-accent);border-color:var(--ep-accent);color:#fff}
+.ep-stage-running .ep-stage-node::after{
+  content:'';position:absolute;inset:-4px;border-radius:999px;
+  border:1.5px solid var(--ep-accent);opacity:.4;
+  animation:ep-halo 2.2s var(--ep-ease-io) infinite;pointer-events:none;
+}
+.ep-stage-failed .ep-stage-node,.ep-stage-error .ep-stage-node{background:var(--ep-err-fill);border-color:var(--ep-err-fill);color:#fff}
+.ep-stage-interrupted .ep-stage-node,.ep-stage-degraded .ep-stage-node{background:var(--ep-warn-fill);border-color:var(--ep-warn-fill);color:#fff}
 .ep-stage-skipped .ep-stage-node{border-style:dashed;color:var(--ep-fg-3);background:transparent}
-.ep-stage-off{opacity:.55}
-.ep-stage-pulse{width:7px;height:7px;border-radius:999px;background:#fff;animation:ep-pulse 1.8s var(--ep-ease-io) infinite}
+.ep-stage-off{opacity:.58}
+.ep-stage-pulse{width:6px;height:6px;border-radius:999px;background:#fff;animation:ep-breathe 1.8s var(--ep-ease-io) infinite}
 .ep-stage-dash{font-size:11px;line-height:1}
 .ep-stage-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
 .ep-stage-title{font-size:12px;font-weight:620;color:var(--ep-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -3617,7 +4465,7 @@ window.__ModuleLoader__.load({
 .ep-stage-meta span{overflow:hidden;text-overflow:ellipsis}
 .ep-stage-state{font-weight:600}
 .ep-stage-failover{color:var(--ep-warn)}
-.ep-stages-compact .ep-stage{padding-top:16px}
+.ep-stages-compact .ep-stage{padding-top:22px}
 .ep-stages-compact .ep-stage-title{font-size:11.5px}
 .ep-stages-compact .ep-stage-meta{font-size:10px}
 .ep-single-stage{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--ep-fg-3);min-width:0}
@@ -3627,7 +4475,7 @@ window.__ModuleLoader__.load({
 .ep-expert-list{display:flex;flex-direction:column;border-top:1px solid var(--ep-line)}
 .ep-expert-row{display:flex;align-items:flex-start;gap:8px;padding:10px 0;border-bottom:1px solid var(--ep-line);min-width:0;flex-wrap:wrap}
 .ep-expert-row:last-child{border-bottom:none;padding-bottom:0}
-.ep-expert-row-source{opacity:.9}
+.ep-expert-row-source{opacity:.88}
 .ep-expert-row-source .ep-expert-route{color:var(--ep-fg-2)}
 .ep-expert-source{display:flex;align-items:center;gap:5px;flex:1 0 100%;padding:1px 0 0 15px;color:var(--ep-fg-3);font-size:10.5px;line-height:1.5;min-width:0}
 .ep-expert-source span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -3639,72 +4487,69 @@ window.__ModuleLoader__.load({
 .ep-expert-route{font-family:var(--ep-mono);font-size:10.5px;color:var(--ep-fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34ch}
 .ep-expert-done{font-size:10.5px;color:var(--ep-fg-3);margin-left:auto;white-space:nowrap}
 .ep-tool-chip{
-  display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 7px;border-radius:999px;
-  background:color-mix(in srgb,var(--ep-accent) 10%,transparent);color:var(--ep-accent);
-  font-family:var(--ep-mono);font-size:10px;white-space:nowrap;max-width:26ch;overflow:hidden;text-overflow:ellipsis;
+  display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;
+  background:var(--ep-accent-soft);color:var(--ep-accent-ink);
+  font-family:var(--ep-mono);font-size:10px;max-width:min(34ch,100%);min-width:0;
   animation:ep-tool-in var(--ep-dur-sm) var(--ep-ease-out) both;
 }
+.ep-tool-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .ep-tool-idle{background:var(--ep-surface-2);color:var(--ep-fg-3)}
-.ep-tool-dot{width:5px;height:5px;border-radius:999px;background:currentColor;animation:ep-pulse 1.6s var(--ep-ease-io) infinite}
+.ep-tool-dot{flex:none;width:5px;height:5px;border-radius:999px;background:currentColor;animation:ep-breathe 1.6s var(--ep-ease-io) infinite}
 .ep-expert-meters{display:grid;grid-template-columns:1fr 1fr;gap:12px;min-width:0;max-width:560px}
 .ep-expert-meters-static{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-family:var(--ep-mono);font-size:10.5px;color:var(--ep-fg-3)}
 .ep-expert-lockline{grid-column:1 / -1;display:flex;align-items:center;gap:4px;font-size:10.5px;color:var(--ep-warn)}
-.ep-expert-failover-note{color:var(--ep-warn);font-size:9.5px;white-space:nowrap}
-.ep-tool-chip-locked{color:var(--ep-warn);border-color:color-mix(in srgb,var(--ep-warn) 32%,var(--ep-line));background:color-mix(in srgb,var(--ep-warn) 8%,transparent)}
-.ep-tool-chip-locked .ep-tool-dot{background:var(--ep-warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-warn) 14%,transparent);animation:none}
-.ep-live-note{display:flex;align-items:center;gap:7px;padding:1px 2px;color:var(--ep-fg-3);font-size:10.5px;line-height:1.5}
+.ep-expert-failover-note{color:var(--ep-warn);font-size:10px;white-space:nowrap}
+.ep-tool-chip-locked{color:var(--ep-warn);background:color-mix(in srgb,var(--ep-warn) 11%,transparent)}
+.ep-tool-chip-locked .ep-tool-dot{background:var(--ep-warn);animation:none}
 .ep-meter{display:flex;flex-direction:column;gap:4px;min-width:0}
 .ep-meter-head{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--ep-fg-3);min-width:0}
 .ep-meter-label{white-space:nowrap}
 .ep-meter-value{margin-left:auto;font-family:var(--ep-mono);font-variant-numeric:tabular-nums;color:var(--ep-fg-2);white-space:nowrap}
-.ep-meter-lock{display:inline-flex;align-items:center;gap:3px;color:var(--ep-warn);font-size:10px;white-space:nowrap}
+.ep-meter-lock{display:inline-flex;align-items:center;gap:3px;color:var(--ep-warn);font-size:10px;font-weight:550;white-space:nowrap;animation:ep-lock-in var(--ep-dur-md) var(--ep-ease-spring) both}
 .ep-meter-track{position:relative;height:4px;border-radius:999px;background:var(--ep-line);overflow:visible}
 .ep-meter-fill{
   position:absolute;inset:0;border-radius:999px;background:var(--ep-accent);
-  transform-origin:left center;transition:transform 600ms var(--ep-ease-out),background var(--ep-dur-sm) var(--ep-ease-io);
-  will-change:transform;
+  transform-origin:left center;transition:transform var(--ep-dur-lg) var(--ep-ease-out),background var(--ep-dur-sm) var(--ep-ease-io);
 }
-.ep-meter-warn .ep-meter-fill,.ep-meter-locked .ep-meter-fill{background:var(--ep-warn)}
+.ep-meter-warn .ep-meter-fill,.ep-meter-locked .ep-meter-fill{background:var(--ep-warn-fill)}
 .ep-meter-muted .ep-meter-fill{background:color-mix(in srgb,var(--ep-fg-3) 72%,transparent)}
-.ep-meter-marker{position:absolute;top:-3px;bottom:-3px;width:1px;background:color-mix(in srgb,var(--ep-fg-3) 55%,transparent);z-index:2}
-.ep-meter-locked .ep-meter-marker{background:color-mix(in srgb,var(--ep-warn) 70%,transparent)}
+.ep-meter-marker{position:absolute;top:-3px;bottom:-3px;width:1px;background:color-mix(in srgb,var(--ep-fg-3) 55%,transparent);z-index:2;transition:background var(--ep-dur-sm) var(--ep-ease-io)}
+.ep-meter-locked .ep-meter-marker{background:color-mix(in srgb,var(--ep-warn) 78%,transparent)}
 
 /* ── 徽章 / 状态点 ───────────────────────────────────── */
 .ep-pill{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:999px;background:var(--ep-surface-2);color:var(--ep-fg-3);font-size:10.5px;line-height:1;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .ep-pill svg{flex:none}
-.ep-pill-accent{background:var(--ep-accent-soft);color:var(--ep-accent)}
-.ep-pill-ok{background:color-mix(in srgb,var(--ep-ok) 14%,transparent);color:var(--ep-ok)}
-.ep-pill-warn{background:color-mix(in srgb,var(--ep-warn) 14%,transparent);color:var(--ep-warn)}
-.ep-pill-error{background:color-mix(in srgb,var(--ep-err) 13%,transparent);color:var(--ep-err)}
+.ep-pill-accent{background:var(--ep-accent-soft);color:var(--ep-accent-ink)}
+.ep-pill-ok{background:color-mix(in srgb,var(--ep-ok-fill) 14%,transparent);color:var(--ep-ok)}
+.ep-pill-warn{background:color-mix(in srgb,var(--ep-warn-fill) 15%,transparent);color:var(--ep-warn)}
+.ep-pill-error{background:color-mix(in srgb,var(--ep-err-fill) 14%,transparent);color:var(--ep-err)}
 .ep-pill-muted{background:var(--ep-surface-2);color:var(--ep-fg-3)}
-.ep-status-dot{width:7px;height:7px;border-radius:999px;background:var(--ep-fg-3);flex:none;display:inline-block}
-.ep-status-running{background:var(--ep-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-accent) 16%,transparent)}
-.ep-status-locked{background:var(--ep-warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-warn) 16%,transparent)}
-.ep-status-completed,.ep-status-done{background:var(--ep-ok)}
-.ep-status-error,.ep-status-failed{background:var(--ep-err)}
-.ep-status-interrupted,.ep-status-degraded{background:var(--ep-warn)}
-.ep-tone-live,.ep-tone-ok{color:var(--ep-ok)}
+.ep-status-dot{width:7px;height:7px;border-radius:999px;background:var(--ep-fg-3);flex:none;display:inline-block;transition:background var(--ep-dur-sm) var(--ep-ease-io)}
+.ep-status-running{background:var(--ep-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-accent) 18%,transparent)}
+.ep-status-locked{background:var(--ep-warn-fill);box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-warn) 18%,transparent)}
+.ep-status-completed,.ep-status-done{background:var(--ep-ok-fill)}
+.ep-status-error,.ep-status-failed{background:var(--ep-err-fill)}
+.ep-status-interrupted,.ep-status-degraded{background:var(--ep-warn-fill)}
+.ep-tone-live{color:var(--ep-accent-ink)}
+.ep-tone-ok{color:var(--ep-ok)}
 .ep-tone-error{color:var(--ep-err)}
 .ep-tone-warn{color:var(--ep-warn)}
 .ep-tone-muted{color:var(--ep-fg-3)}
-.ep-tone-accent{color:var(--ep-accent)}
+.ep-tone-accent{color:var(--ep-accent-ink)}
 
 /* ── 裁决 ────────────────────────────────────────────── */
 .ep-verdict{margin-top:2px;padding-left:12px;border-left:2px solid color-mix(in srgb,var(--ep-accent) 55%,transparent)}
 .ep-verdict-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .ep-verdict-label{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:600;color:var(--ep-fg-3);letter-spacing:.02em}
-.ep-verdict-actions{display:flex;align-items:center;gap:2px;flex-wrap:wrap}
 .ep-verdict-text{margin:6px 0 0;font-size:12.5px;color:var(--ep-fg-2);line-height:1.65;white-space:pre-wrap;word-break:break-word}
 .ep-verdict-preview{max-height:none}
-.ep-verdict-more{display:inline-flex;align-items:center;gap:3px;border:none;background:none;padding:2px 0;margin:2px 0 0;color:var(--ep-link);font-size:11px;font-weight:500;cursor:pointer}
+.ep-verdict-more{display:inline-flex;align-items:center;gap:3px;border:none;background:none;padding:3px 0;margin:2px 0 0;color:var(--ep-link);font-size:11px;font-weight:500;cursor:pointer;transition:opacity var(--ep-dur-xs)}
 .ep-verdict-more svg{transition:transform var(--ep-dur-sm) var(--ep-ease-out)}
-.ep-verdict-more:hover svg{transform:translateY(1px)}
 .ep-verdict-warn{display:flex;align-items:flex-start;gap:5px;margin:8px 0 0;font-size:11px;color:var(--ep-warn);line-height:1.5}
 .ep-verdict-warn-live{margin-top:0}
-.ep-verdict-empty{display:flex;align-items:center;gap:6px;padding:10px 0;color:var(--ep-fg-3);font-size:11.5px}
-.ep-run-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-height:28px}
+.ep-verdict-empty{display:flex;align-items:center;gap:6px;padding:6px 0;color:var(--ep-fg-3);font-size:11.5px}
+.ep-run-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;min-height:28px;padding-top:2px}
 .ep-run-actions-spacer{flex:1;min-width:0}
-
 
 /* ── Markdown 正文 ───────────────────────────────────── */
 .ep-md{min-width:0;color:var(--ep-fg-2);font-size:12.5px;line-height:1.65;overflow-wrap:anywhere}
@@ -3721,6 +4566,8 @@ window.__ModuleLoader__.load({
 .ep-md pre{margin:7px 0;padding:10px;background:var(--ep-base);border:1px solid var(--ep-line);border-radius:8px;overflow:auto;font-size:11px;line-height:1.55}
 .ep-md pre code{background:none;padding:0;font-size:inherit;color:var(--ep-fg-2)}
 .ep-md hr{border:none;border-top:1px solid var(--ep-line);margin:10px 0}
+.ep-md blockquote{margin:7px 0;padding:6px 10px;border-left:2px solid color-mix(in srgb,var(--ep-accent) 52%,var(--ep-line));border-radius:0 7px 7px 0;background:color-mix(in srgb,var(--ep-surface-2) 55%,transparent);color:var(--ep-fg-2)}
+.ep-md blockquote p{margin:2px 0}
 .ep-md-table-wrap{max-width:100%;overflow-x:auto;margin:6px 0;border:1px solid var(--ep-line);border-radius:8px;scrollbar-gutter:stable}
 .ep-md table{width:100%;min-width:520px;border-collapse:collapse;font-size:11px}
 .ep-md th,.ep-md td{padding:5px 7px;text-align:left;vertical-align:top;border-bottom:1px solid var(--ep-line)}
@@ -3728,27 +4575,36 @@ window.__ModuleLoader__.load({
 .ep-md th{color:var(--ep-fg-3);font-weight:600;white-space:nowrap;background:var(--ep-surface-2)}
 .ep-md td{color:var(--ep-fg-2)}
 
-/* ── 折叠 / 详情 ─────────────────────────────────────── */
-.ep-collapse{display:grid;grid-template-rows:0fr;opacity:0;transition:grid-template-rows var(--ep-dur-md) var(--ep-ease-out),opacity var(--ep-dur-sm) var(--ep-ease-io)}
+/* ── 折叠 / 详情（有来有去 · 聚焦安全）────────────────── */
+.ep-collapse{
+  display:grid;grid-template-rows:0fr;opacity:0;
+  transition:grid-template-rows var(--ep-dur-md) var(--ep-ease-out),opacity var(--ep-dur-sm) var(--ep-ease-io);
+}
 .ep-collapse-open{grid-template-rows:1fr;opacity:1}
-.ep-collapse-inner{overflow:hidden;min-height:0;visibility:hidden;transition:visibility 0s linear var(--ep-dur-md)}
-.ep-collapse-open .ep-collapse-inner{visibility:visible;transition-delay:0s}
+.ep-collapse-inner{
+  overflow:hidden;min-height:0;
+  transform:translateY(calc(var(--ep-dist-xs) * -1));
+  transition:transform var(--ep-dur-md) var(--ep-ease-out);
+}
+.ep-collapse-open>.ep-collapse-inner{transform:none}
+.ep-collapse-settled>.ep-collapse-inner{visibility:hidden}
+
 .ep-detail{display:flex;flex-direction:column;gap:10px;padding-top:10px;border-top:1px dashed var(--ep-line);min-width:0}
 .ep-detail-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .ep-detail-meta{font-size:10.5px;color:var(--ep-fg-3);font-family:var(--ep-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ep-detail-body{display:flex;flex-direction:column;gap:8px;min-width:0;padding:2px}
-.ep-detail-foot{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding-top:8px;border-top:1px dashed var(--ep-line)}
-.ep-detail-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .ep-detail-empty{margin:0;color:var(--ep-fg-3);font-size:11.5px}
 .ep-detail-error{display:flex;align-items:center;gap:6px;color:var(--ep-err);font-size:11.5px;flex-wrap:wrap}
+.ep-packet-wrap{display:flex;flex-direction:column;gap:6px;min-width:0}
 .ep-trail-targets,.ep-followup-targets{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .ep-target-chip{
   border:1px solid var(--ep-line);background:transparent;color:var(--ep-fg-3);
-  height:24px;padding:0 8px;border-radius:999px;font-size:10.5px;cursor:pointer;
-  max-width:26ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  transition:background var(--ep-dur-xs) var(--ep-ease-io),color var(--ep-dur-xs) var(--ep-ease-io),border-color var(--ep-dur-xs) var(--ep-ease-io);
+  height:24px;padding:0 9px;border-radius:999px;font-size:10.5px;cursor:pointer;
+  max-width:26ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:none;
+  transition:background var(--ep-dur-xs) var(--ep-ease-io),color var(--ep-dur-xs) var(--ep-ease-io),border-color var(--ep-dur-xs) var(--ep-ease-io),transform var(--ep-dur-xs) var(--ep-ease-out);
 }
-.ep-target-chip-on{background:var(--ep-accent-soft);border-color:transparent;color:var(--ep-accent);font-weight:600}
+.ep-target-chip:active{transform:scale(.96)}
+.ep-target-chip-on{background:var(--ep-accent-soft);border-color:transparent;color:var(--ep-accent-ink);font-weight:600}
 .ep-trail{display:flex;flex-direction:column;gap:8px;min-width:0}
 .ep-trail-verdict{padding-left:10px;border-left:2px solid var(--ep-line-strong)}
 .ep-file-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:10.5px;color:var(--ep-fg-3)}
@@ -3761,10 +4617,11 @@ window.__ModuleLoader__.load({
 .ep-packet-text{max-height:360px;overflow:auto;font-family:var(--ep-mono);font-size:11px;background:var(--ep-base);border:1px solid var(--ep-line);border-radius:8px;padding:10px;scrollbar-gutter:stable}
 
 /* ── 追问 ────────────────────────────────────────────── */
-.ep-followup{display:flex;flex-direction:column;gap:8px;margin-top:2px;padding:10px;border:1px solid var(--ep-line);border-radius:10px;background:var(--ep-base)}
+.ep-followup-wrap{padding-top:4px}
+.ep-followup{display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--ep-line);border-radius:10px;background:var(--ep-base)}
 .ep-followup-row{display:flex;align-items:flex-end;gap:6px;flex-wrap:wrap}
 .ep-followup-input{min-height:44px;flex:1;min-width:180px;background:var(--ep-surface)}
-.ep-followup-error{display:flex;align-items:center;gap:5px;margin:0;font-size:10.5px;color:var(--ep-err)}
+.ep-followup-error{display:flex;align-items:center;gap:5px;margin:2px 0 0;font-size:10.5px;color:var(--ep-err)}
 
 /* ── 冷启动 ──────────────────────────────────────────── */
 .ep-empty-roster{
@@ -3774,15 +4631,15 @@ window.__ModuleLoader__.load({
   border:1px solid color-mix(in srgb,var(--ep-accent) 18%,var(--ep-line));
   box-shadow:0 1px 2px rgba(0,0,0,.04);
 }
-.ep-empty-mark{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;color:#fff;background:linear-gradient(145deg,#6d7cff,#4f5ff0 55%,#3d4bd6);box-shadow:0 10px 28px color-mix(in srgb,#5b6cff 30%,transparent),inset 0 1px 0 rgba(255,255,255,.24)}
+.ep-empty-mark{width:52px;height:52px;border-radius:16px;display:grid;place-items:center;color:#fff;background:linear-gradient(145deg,#6d7cff,#4f5ff0 55%,#3d4bd6);box-shadow:0 10px 28px color-mix(in srgb,#5b6cff 28%,transparent),inset 0 1px 0 rgba(255,255,255,.24)}
 .ep-empty-title{margin:6px 0 0;text-wrap:balance;font-size:18px;font-weight:650;letter-spacing:-.02em;line-height:1.35}
 .ep-empty-text{margin:0;max-width:52ch;text-wrap:balance;word-break:keep-all;overflow-wrap:break-word;color:var(--ep-fg-3);font-size:12.5px;line-height:1.6}
 .ep-nowrap{white-space:nowrap}
 .ep-cold-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%;margin:16px 0 4px;text-align:left}
 .ep-cold-step{display:flex;align-items:flex-start;gap:8px;padding:10px;border-radius:10px;background:color-mix(in srgb,var(--ep-surface) 60%,transparent);border:1px solid var(--ep-line);min-width:0}
-.ep-cold-step-active{border-color:color-mix(in srgb,var(--ep-accent) 18%,var(--ep-line));background:color-mix(in srgb,var(--ep-accent-soft) 55%,transparent)}
+.ep-cold-step-active{border-color:color-mix(in srgb,var(--ep-accent) 22%,var(--ep-line));background:color-mix(in srgb,var(--ep-accent-soft) 55%,transparent)}
 .ep-cold-index{width:20px;height:20px;border-radius:999px;flex:none;display:grid;place-items:center;font-size:10px;font-weight:650;background:var(--ep-surface-2);color:var(--ep-fg-3)}
-.ep-cold-step-active .ep-cold-index{background:var(--ep-accent);color:#fff}
+.ep-cold-step-active .ep-cold-index{background:var(--ep-accent-strong);color:#fff}
 .ep-cold-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
 .ep-cold-copy strong{font-size:11.5px;font-weight:620;color:var(--ep-fg)}
 .ep-cold-copy span{font-size:10.5px;color:var(--ep-fg-3);line-height:1.45}
@@ -3790,16 +4647,16 @@ window.__ModuleLoader__.load({
 .ep-empty-hint{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--ep-fg-3)}
 .ep-empty-hint-warn{color:var(--ep-warn)}
 .ep-empty-trust{display:inline-flex;align-items:center;gap:4px;margin:6px 0 0;font-size:10.5px;color:var(--ep-fg-3)}
-.ep-catalog-empty{display:flex;align-items:flex-start;gap:9px;width:100%;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--ep-warn) 7%,transparent);border:1px solid color-mix(in srgb,var(--ep-warn) 24%,transparent);color:var(--ep-warn);text-align:left}
+.ep-catalog-empty{display:flex;align-items:flex-start;gap:9px;width:100%;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--ep-warn) 8%,transparent);border:1px solid color-mix(in srgb,var(--ep-warn) 26%,transparent);color:var(--ep-warn);text-align:left}
 .ep-catalog-empty-compact{margin-top:8px}
 .ep-catalog-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1;color:var(--ep-fg-2)}
 .ep-catalog-copy strong{font-size:11.5px;font-weight:600;color:var(--ep-warn)}
 .ep-catalog-copy span{font-size:10.5px;line-height:1.5;color:var(--ep-fg-3)}
 
-/* ── 历史空态 / 统计 / 筛选 ──────────────────────────── */
-.ep-empty-history{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:28px 16px;border-radius:14px;border:1px dashed var(--ep-line);background:color-mix(in srgb,var(--ep-surface) 45%,transparent)}
-.ep-empty-history-icon{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;color:var(--ep-fg-3);background:var(--ep-surface-2)}
-.ep-empty-history-icon-error{color:var(--ep-err);background:color-mix(in srgb,var(--ep-err) 10%,transparent)}
+/* ── 历史空态 / 统计 / 筛选（单一下划线滑块）────────────── */
+.ep-empty-history{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:24px 16px;border-radius:14px;border:1px dashed var(--ep-line);background:color-mix(in srgb,var(--ep-surface) 45%,transparent)}
+.ep-empty-history-icon{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;color:var(--ep-fg-3);background:var(--ep-surface-2)}
+.ep-empty-history-icon-error{color:var(--ep-err);background:color-mix(in srgb,var(--ep-err) 11%,transparent)}
 .ep-empty-history h3{margin:2px 0 0;font-size:13px;font-weight:620}
 .ep-empty-history p{margin:0;max-width:48ch;color:var(--ep-fg-3);font-size:11.5px;line-height:1.55}
 .ep-empty-history-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:6px}
@@ -3811,59 +4668,103 @@ window.__ModuleLoader__.load({
 .ep-stat-warn{color:var(--ep-warn)}
 .ep-stat-warn .ep-num{color:var(--ep-warn)}
 .ep-history-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ep-history-label{font-size:12px;font-weight:600;color:var(--ep-fg-2)}
 .ep-history-hint{font-size:10.5px;color:var(--ep-fg-3)}
-.ep-filter{display:inline-flex;align-items:center;gap:14px}
-.ep-filter-btn{position:relative;border:none;background:none;padding:0 0 4px;cursor:pointer;color:var(--ep-fg-3);font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px;transition:color var(--ep-dur-xs)}
-.ep-filter-btn::after{content:'';position:absolute;left:0;right:0;bottom:0;height:1.5px;border-radius:999px;background:var(--ep-accent);transform:scaleX(0);transform-origin:left;transition:transform var(--ep-dur-sm) var(--ep-ease-out)}
-.ep-filter-btn-active{color:var(--ep-fg)}
-.ep-filter-btn-active::after{transform:scaleX(1)}
-.ep-filter-count{font-family:var(--ep-mono);font-size:10px;color:var(--ep-fg-3);background:var(--ep-surface-2);border-radius:999px;padding:1px 5px;line-height:1.4}
-.ep-filter-btn-active .ep-filter-count{color:var(--ep-accent);background:var(--ep-accent-soft)}
+.ep-filter{position:relative;display:inline-flex;align-items:center;gap:14px;padding-bottom:2px}
+.ep-filter-ink{
+  position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:999px;
+  background:var(--ep-accent);pointer-events:none;
+}
+.ep-filter-ink-anim{transition:clip-path var(--ep-dur-md) var(--ep-ease-out),opacity var(--ep-dur-xs) var(--ep-ease-io)}
+.ep-filter-btn{
+  position:relative;border:none;background:none;padding:0 0 5px;cursor:pointer;color:var(--ep-fg-3);
+  font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px;user-select:none;
+  transition:color var(--ep-dur-xs) var(--ep-ease-io),transform var(--ep-dur-xs) var(--ep-ease-out);
+}
+.ep-filter-btn:active{transform:scale(.97)}
+.ep-filter-btn-active{color:var(--ep-fg);font-weight:600}
+.ep-filter-count{font-family:var(--ep-mono);font-size:10px;color:var(--ep-fg-3);background:var(--ep-surface-2);border-radius:999px;padding:1px 5px;line-height:1.4;transition:background var(--ep-dur-sm),color var(--ep-dur-sm)}
+.ep-filter-btn-active .ep-filter-count{color:var(--ep-accent-ink);background:var(--ep-accent-soft)}
 
 /* ── 设置 ────────────────────────────────────────────── */
 .ep-settings{display:flex;flex-direction:column;gap:14px;max-width:900px;margin:0 auto;width:100%;min-width:0}
 .ep-settings-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .ep-settings-head h2{margin:0;font-size:17px;font-weight:650;letter-spacing:-.02em}
 .ep-settings-head p{margin:3px 0 0;color:var(--ep-fg-3);font-size:11.5px}
-.ep-settings-section{display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:14px;background:var(--ep-surface);border:1px solid var(--ep-line);scroll-margin-top:16px;min-width:0}
+.ep-settings-section{
+  position:relative;display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:14px;
+  background:var(--ep-surface);border:1px solid var(--ep-line);scroll-margin-top:16px;min-width:0;
+}
+.ep-section-flash::after{
+  content:'';position:absolute;inset:-1px;border-radius:inherit;
+  border:1.5px solid color-mix(in srgb,var(--ep-accent) 72%,transparent);
+  pointer-events:none;animation:ep-section-ring var(--ep-dur-lg) var(--ep-ease-out) both;
+}
 .ep-section-head{display:flex;align-items:flex-start;gap:9px;min-width:0}
-.ep-section-index{width:24px;height:24px;border-radius:999px;flex:none;display:grid;place-items:center;background:var(--ep-accent-soft);color:var(--ep-accent);font-size:11px;font-weight:650}
+.ep-section-index{width:24px;height:24px;border-radius:999px;flex:none;display:grid;place-items:center;background:var(--ep-accent-soft);color:var(--ep-accent-ink);font-size:11px;font-weight:650}
 .ep-section-copy{min-width:0;flex:1}
 .ep-section-copy h3{margin:0;font-size:13.5px;font-weight:620;letter-spacing:-.01em;line-height:1.4}
 .ep-section-copy p{margin:2px 0 0;color:var(--ep-fg-3);font-size:11px;line-height:1.5;max-width:64ch}
 .ep-section-meta{flex:none;font-size:10.5px;color:var(--ep-fg-3);font-family:var(--ep-mono);background:var(--ep-surface-2);border-radius:999px;padding:2px 7px;white-space:nowrap}
 .ep-pipe{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:2px 0 4px}
-.ep-pipe-item{display:flex;align-items:flex-start;gap:8px;padding:10px;border:1px solid var(--ep-line);border-radius:10px;background:var(--ep-surface);color:var(--ep-fg-2);text-align:left;cursor:pointer;min-width:0;transition:background var(--ep-dur-sm) var(--ep-ease-io),border-color var(--ep-dur-sm) var(--ep-ease-io)}
+.ep-pipe-item{
+  display:flex;align-items:flex-start;gap:8px;padding:10px;border:1px solid var(--ep-line);border-radius:10px;
+  background:var(--ep-surface);color:var(--ep-fg-2);text-align:left;cursor:pointer;min-width:0;
+  transition:background var(--ep-dur-sm) var(--ep-ease-io),border-color var(--ep-dur-sm) var(--ep-ease-io),opacity var(--ep-dur-sm) var(--ep-ease-io),transform var(--ep-dur-xs) var(--ep-ease-out);
+}
+.ep-pipe-item:active{transform:scale(.985)}
 .ep-pipe-item-off{opacity:.55}
-.ep-pipe-index{width:20px;height:20px;border-radius:999px;flex:none;display:grid;place-items:center;background:var(--ep-accent-soft);color:var(--ep-accent);font-size:10px;font-weight:650}
+.ep-pipe-index{width:20px;height:20px;border-radius:999px;flex:none;display:grid;place-items:center;background:var(--ep-accent-soft);color:var(--ep-accent-ink);font-size:10px;font-weight:650}
 .ep-pipe-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
 .ep-pipe-copy strong{font-size:11.5px;font-weight:620;color:var(--ep-fg)}
 .ep-pipe-copy span{font-size:10.5px;color:var(--ep-fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .ep-roster{display:flex;flex-direction:column;gap:8px;min-width:0}
 .ep-roster-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .ep-roster-count{font-size:11px;color:var(--ep-fg-2);font-weight:600}
-.ep-search{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 8px;border:1px solid var(--ep-line);border-radius:8px;background:var(--ep-base);color:var(--ep-fg-3);min-width:190px;max-width:100%}
+.ep-search{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 6px 0 8px;border:1px solid var(--ep-line);border-radius:8px;background:var(--ep-base);color:var(--ep-fg-3);min-width:190px;max-width:100%;transition:border-color var(--ep-dur-sm) var(--ep-ease-io),box-shadow var(--ep-dur-sm) var(--ep-ease-io)}
+.ep-search:focus-within{border-color:color-mix(in srgb,var(--ep-accent) 60%,var(--ep-line));box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-accent) 13%,transparent)}
 .ep-search input{flex:1;min-width:0;border:none;background:transparent;color:var(--ep-fg);font-size:11.5px;outline:none}
 .ep-search input::placeholder{color:var(--ep-fg-3)}
+.ep-icon-btn.ep-search-clear{width:22px;height:22px;opacity:0;transform:scale(.82);pointer-events:none;transition:opacity var(--ep-dur-xs) var(--ep-ease-io),transform var(--ep-dur-sm) var(--ep-ease-out),background var(--ep-dur-xs)}
+.ep-icon-btn.ep-search-clear:not(.ep-search-clear-on){opacity:0;pointer-events:none}
+.ep-icon-btn.ep-search-clear.ep-search-clear-on{opacity:1;transform:none;pointer-events:auto}
 .ep-roster-groups{display:flex;flex-direction:column;gap:8px;max-height:520px;overflow:auto;scrollbar-gutter:stable;padding-right:2px;scrollbar-width:thin}
-.ep-roster-group{display:flex;flex-direction:column;gap:1px}
+.ep-roster-group{display:flex;flex-direction:column;gap:2px}
 .ep-roster-provider{font-size:10px;font-weight:600;color:var(--ep-fg-3);letter-spacing:.04em;text-transform:uppercase;padding:4px 8px 2px}
-.ep-roster-row{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;min-height:44px;padding:7px 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ep-fg);text-align:left;cursor:pointer;transition:background var(--ep-dur-xs) var(--ep-ease-io),border-color var(--ep-dur-xs) var(--ep-ease-io)}
-.ep-roster-row-on{background:var(--ep-accent-soft);border-color:color-mix(in srgb,var(--ep-accent) 22%,transparent)}
-.ep-roster-row-disabled{cursor:not-allowed;opacity:.72}
-.ep-roster-check{width:16px;height:16px;border-radius:5px;border:1px solid var(--ep-line-strong);display:grid;place-items:center;color:#fff;transition:background var(--ep-dur-xs),border-color var(--ep-dur-xs),transform var(--ep-dur-xs)}
-.ep-roster-row-on .ep-roster-check{background:var(--ep-accent);border-color:var(--ep-accent)}
+.ep-roster-item{
+  display:flex;align-items:center;gap:4px;border-radius:8px;border:1px solid transparent;
+  transition:background var(--ep-dur-xs) var(--ep-ease-io),border-color var(--ep-dur-xs) var(--ep-ease-io);
+}
+.ep-roster-item-on{background:var(--ep-accent-soft);border-color:color-mix(in srgb,var(--ep-accent) 24%,transparent)}
+.ep-roster-item-disabled .ep-roster-row{cursor:not-allowed}
+.ep-roster-row{
+  flex:1;min-width:0;display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:8px;
+  min-height:44px;padding:7px 8px;border:none;border-radius:7px;background:transparent;color:var(--ep-fg);text-align:left;cursor:pointer;
+  transition:transform var(--ep-dur-xs) var(--ep-ease-out);
+}
+.ep-roster-row:active:not([aria-disabled='true']){transform:scale(.992)}
+.ep-roster-check{
+  width:16px;height:16px;border-radius:5px;border:1px solid var(--ep-line-strong);
+  display:grid;place-items:center;color:#fff;
+  transition:background var(--ep-dur-sm) var(--ep-ease-io),border-color var(--ep-dur-sm) var(--ep-ease-io),transform var(--ep-dur-sm) var(--ep-ease-spring);
+}
+.ep-roster-check-icon{opacity:0;transform:scale(.45);transition:opacity var(--ep-dur-xs) var(--ep-ease-io),transform var(--ep-dur-sm) var(--ep-ease-spring)}
+.ep-roster-item-on .ep-roster-check{background:var(--ep-accent);border-color:var(--ep-accent)}
+.ep-roster-item-on .ep-roster-check-icon{opacity:1;transform:scale(1)}
 .ep-roster-copy{display:flex;flex-direction:column;gap:0;min-width:0}
 .ep-roster-name{font-size:12px;color:var(--ep-fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ep-roster-route{font-family:var(--ep-mono);font-size:10px;color:var(--ep-fg-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ep-roster-order{font-family:var(--ep-mono);font-size:10px;color:var(--ep-accent);font-weight:600}
-.ep-roster-lock{font-size:9.5px;color:var(--ep-fg-3);white-space:nowrap}
+.ep-roster-tail{display:inline-flex;align-items:center;gap:6px;flex:none}
+.ep-roster-order{font-family:var(--ep-mono);font-size:10px;color:var(--ep-accent-ink);font-weight:600}
+.ep-roster-lock{font-size:10px;color:var(--ep-fg-3);background:var(--ep-surface-2);border-radius:999px;padding:2px 7px;white-space:nowrap;transition:color var(--ep-dur-sm) var(--ep-ease-io),background var(--ep-dur-sm) var(--ep-ease-io)}
+.ep-roster-lock-warn{color:var(--ep-warn);background:color-mix(in srgb,var(--ep-warn-fill) 18%,transparent)}
+.ep-roster-promote{margin-right:4px;color:var(--ep-fg-2)}
 .ep-roster-note{margin:0;font-size:10.5px;color:var(--ep-fg-3);line-height:1.5}
 .ep-roster-empty{padding:14px;text-align:center;color:var(--ep-fg-3);font-size:11.5px}
 .ep-role{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--ep-line);border-radius:10px;background:color-mix(in srgb,var(--ep-base) 46%,transparent);min-width:0}
-.ep-role-disabled{opacity:.55}
+.ep-role-disabled{opacity:.58}
 .ep-role-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
-.ep-role-icon{width:28px;height:28px;border-radius:9px;flex:none;display:grid;place-items:center;background:var(--ep-accent-soft);color:var(--ep-accent)}
+.ep-role-icon{width:28px;height:28px;border-radius:9px;flex:none;display:grid;place-items:center;background:var(--ep-accent-soft);color:var(--ep-accent-ink)}
 .ep-role-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
 .ep-role-title{font-size:12px;font-weight:620;color:var(--ep-fg)}
 .ep-role-desc{font-size:10.5px;color:var(--ep-fg-3);line-height:1.45}
@@ -3872,44 +4773,63 @@ window.__ModuleLoader__.load({
 .ep-role-effort{width:132px;flex:none}
 .ep-role-hint{margin:0;font-size:10.5px;color:var(--ep-fg-3);line-height:1.5}
 .ep-select-wrap{position:relative;display:flex;align-items:center;min-width:0}
-.ep-select{appearance:none;-webkit-appearance:none;width:100%;height:34px;padding:0 30px 0 10px;border:1px solid var(--ep-line);border-radius:8px;background:var(--ep-base);color:var(--ep-fg);font-size:12px;cursor:pointer;transition:border-color var(--ep-dur-sm),box-shadow var(--ep-dur-sm)}
-.ep-select:focus{outline:none;border-color:color-mix(in srgb,var(--ep-accent) 60%,var(--ep-line));box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-accent) 13%,transparent)}
+.ep-select{appearance:none;-webkit-appearance:none;width:100%;height:34px;padding:0 30px 0 10px;border:1px solid var(--ep-line);border-radius:8px;background:var(--ep-base);color:var(--ep-fg);font-size:12px;cursor:pointer;transition:border-color var(--ep-dur-sm) var(--ep-ease-io),box-shadow var(--ep-dur-sm) var(--ep-ease-io)}
+.ep-select:disabled{cursor:not-allowed;opacity:.65}
+.ep-select:focus{outline:none;border-color:color-mix(in srgb,var(--ep-accent) 62%,var(--ep-line));box-shadow:0 0 0 3px color-mix(in srgb,var(--ep-accent) 14%,transparent)}
 .ep-select-sm{height:30px;font-size:11px}
 .ep-select-chevron{position:absolute;right:9px;color:var(--ep-fg-3);pointer-events:none}
 .ep-budget{display:grid;grid-template-columns:1fr 1fr;gap:18px;min-width:0}
 .ep-budget-item{display:flex;flex-direction:column;gap:7px;min-width:0}
 .ep-budget-title{font-size:11px;font-weight:600;color:var(--ep-fg-2)}
 .ep-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-.ep-chip{border:1px solid var(--ep-line);background:transparent;color:var(--ep-fg-3);height:26px;padding:0 9px;border-radius:999px;font-size:10.5px;cursor:pointer;white-space:nowrap;transition:background var(--ep-dur-xs),color var(--ep-dur-xs),border-color var(--ep-dur-xs)}
-.ep-chip-on{background:var(--ep-accent-soft);border-color:transparent;color:var(--ep-accent);font-weight:600}
+.ep-chip{
+  border:1px solid var(--ep-line);background:transparent;color:var(--ep-fg-3);
+  height:26px;padding:0 9px;border-radius:999px;font-size:10.5px;cursor:pointer;white-space:nowrap;user-select:none;
+  transition:background var(--ep-dur-xs) var(--ep-ease-io),color var(--ep-dur-xs) var(--ep-ease-io),border-color var(--ep-dur-xs) var(--ep-ease-io),transform var(--ep-dur-xs) var(--ep-ease-out);
+}
+.ep-chip:active{transform:scale(.95)}
+.ep-chip-on{background:var(--ep-accent-soft);border-color:transparent;color:var(--ep-accent-ink);font-weight:600}
 .ep-budget-preview{margin-top:2px}
 .ep-budget-bar{position:relative;height:6px;border-radius:999px;background:var(--ep-line);margin:8px 0 6px}
-.ep-budget-marker{position:absolute;top:-3px;bottom:-3px;width:1px;background:color-mix(in srgb,var(--ep-fg-3) 58%,transparent)}
-.ep-budget-marker-lock{background:color-mix(in srgb,var(--ep-warn) 75%,transparent)}
+.ep-budget-marker{position:absolute;top:-3px;bottom:-3px;width:1px;background:color-mix(in srgb,var(--ep-fg-3) 62%,transparent)}
+.ep-budget-marker-lock{background:color-mix(in srgb,var(--ep-warn) 78%,transparent)}
 .ep-budget-legend{display:flex;align-items:center;justify-content:space-between;gap:6px;font-family:var(--ep-mono);font-size:9.5px;color:var(--ep-fg-3)}
-.ep-budget-legend-nudge{color:var(--ep-accent)}
+.ep-budget-legend-nudge{color:var(--ep-accent-ink)}
 .ep-budget-legend-lock{color:var(--ep-warn)}
 .ep-budget-hint{margin:0;font-size:10.5px;color:var(--ep-fg-3);line-height:1.5}
-.ep-inline-note{display:flex;align-items:flex-start;gap:5px;margin:0;font-size:10.5px;color:var(--ep-fg-3);line-height:1.5}
+.ep-inline-note{display:flex;align-items:flex-start;gap:5px;margin:2px 0 0;font-size:10.5px;color:var(--ep-fg-3);line-height:1.5}
 .ep-settings-foot{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--ep-fg-3);padding:2px 0 8px}
 .ep-save-pill{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border-radius:999px;border:1px solid var(--ep-line);font-size:10.5px;white-space:nowrap;color:var(--ep-fg-3);background:transparent;transition:color var(--ep-dur-sm),background var(--ep-dur-sm),border-color var(--ep-dur-sm)}
-.ep-save-ok{color:var(--ep-ok);border-color:color-mix(in srgb,var(--ep-ok) 26%,transparent);background:color-mix(in srgb,var(--ep-ok) 7%,transparent)}
-.ep-save-saving{color:var(--ep-accent);border-color:color-mix(in srgb,var(--ep-accent) 26%,transparent);background:var(--ep-accent-soft)}
-.ep-save-error{color:var(--ep-err);border-color:color-mix(in srgb,var(--ep-err) 28%,transparent);background:color-mix(in srgb,var(--ep-err) 7%,transparent)}
+.ep-save-ok{color:var(--ep-ok);border-color:color-mix(in srgb,var(--ep-ok-fill) 30%,transparent);background:color-mix(in srgb,var(--ep-ok-fill) 9%,transparent)}
+.ep-save-saving{color:var(--ep-accent-ink);border-color:color-mix(in srgb,var(--ep-accent) 28%,transparent);background:var(--ep-accent-soft)}
+.ep-save-error{color:var(--ep-err);border-color:color-mix(in srgb,var(--ep-err-fill) 32%,transparent);background:color-mix(in srgb,var(--ep-err-fill) 9%,transparent)}
 .ep-save-retry{border:none;background:none;color:inherit;text-decoration:underline;cursor:pointer;font:inherit;padding:0}
+.ep-pill-swap{animation:ep-content-in var(--ep-dur-sm) var(--ep-ease-out) both}
 
-/* ── 开关 ────────────────────────────────────────────── */
+/* ── 开关（Apple 触感：整行可点 · 微弹性拇指）─────────── */
 .ep-switch-row{display:flex;align-items:flex-start;gap:10px;min-width:0}
 .ep-switch-row-disabled{opacity:.55}
-.ep-switch{position:relative;width:36px;height:22px;border-radius:999px;border:1px solid var(--ep-line-strong);background:var(--ep-line);flex:none;cursor:pointer;padding:0;transition:background var(--ep-dur-sm) var(--ep-ease-io),border-color var(--ep-dur-sm) var(--ep-ease-io)}
-.ep-switch-thumb{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:999px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.22);transition:transform var(--ep-dur-sm) var(--ep-ease-out)}
+.ep-switch{
+  position:relative;width:38px;height:22px;border-radius:999px;
+  border:1px solid var(--ep-line-strong);background:var(--ep-line);flex:none;cursor:pointer;padding:0;
+  transition:background var(--ep-dur-md) var(--ep-ease-io),border-color var(--ep-dur-md) var(--ep-ease-io);
+}
+.ep-switch-thumb{
+  position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:999px;background:#fff;
+  box-shadow:0 1px 3px rgba(0,0,0,.24);
+  transform-origin:center;
+  transition:transform var(--ep-dur-md) var(--ep-ease-spring);
+}
+.ep-switch:active:not(:disabled) .ep-switch-thumb{transform:scaleX(1.14)}
 .ep-switch-on{background:var(--ep-accent);border-color:var(--ep-accent)}
-.ep-switch-on .ep-switch-thumb{transform:translateX(14px)}
-.ep-switch-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
+.ep-switch-on .ep-switch-thumb{transform:translateX(16px)}
+.ep-switch-on:active:not(:disabled) .ep-switch-thumb{transform:translateX(14px) scaleX(1.14)}
+.ep-switch-copy{display:flex;flex-direction:column;gap:1px;min-width:0;cursor:pointer;user-select:none}
+.ep-switch-row-disabled .ep-switch-copy{cursor:not-allowed}
 .ep-switch-label{font-size:12px;color:var(--ep-fg);font-weight:500;line-height:1.5}
 .ep-switch-desc{font-size:10.5px;color:var(--ep-fg-3);line-height:1.45}
 
-/* ── 按钮 ────────────────────────────────────────────── */
+/* ── 按钮 / 复制变形图标 / 旋转箭头 / 收尾二次确认 ────── */
 .ep-btn{
   display:inline-flex;align-items:center;justify-content:center;gap:5px;
   height:30px;padding:0 11px;border-radius:8px;border:1px solid var(--ep-line);
@@ -3921,92 +4841,153 @@ window.__ModuleLoader__.load({
 .ep-btn:disabled{opacity:.42;cursor:not-allowed}
 .ep-btn svg{flex:none}
 .ep-btn-label{white-space:nowrap}
-.ep-btn-primary{background:var(--ep-accent);border-color:var(--ep-accent);color:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.ep-btn-primary{background:var(--ep-accent-strong);border-color:var(--ep-accent-strong);color:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.12)}
 .ep-btn-secondary{background:var(--ep-surface-2);border-color:transparent;color:var(--ep-fg-2)}
 .ep-btn-ghost{background:transparent;border-color:transparent;color:var(--ep-fg-2)}
-.ep-btn-danger{background:transparent;border-color:color-mix(in srgb,var(--ep-err) 38%,transparent);color:var(--ep-err)}
+.ep-btn-danger{background:transparent;border-color:color-mix(in srgb,var(--ep-err) 40%,transparent);color:var(--ep-err)}
+.ep-btn-danger-solid{background:var(--ep-err-fill);border-color:var(--ep-err-fill);color:#fff;font-weight:600}
 .ep-btn-sm{height:26px;padding:0 9px;font-size:11px;border-radius:7px}
 .ep-btn-md{height:30px}
 .ep-btn-lg{height:38px;padding:0 16px;font-size:13px;border-radius:9px}
-.ep-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:7px;background:transparent;color:var(--ep-fg-3);cursor:pointer;flex:none;transition:background var(--ep-dur-xs),color var(--ep-dur-xs),transform var(--ep-dur-xs)}
-.ep-icon-btn:active:not(:disabled){transform:scale(.94)}
-.ep-icon-btn:disabled{opacity:.4;cursor:not-allowed}
-.ep-confirm-wrap{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;min-height:30px;animation:ep-rise-in var(--ep-dur-sm) var(--ep-ease-out) both}
-.ep-confirm-copy{font-size:10.5px;color:var(--ep-fg-3);max-width:280px;line-height:1.45}
 
-/* ── 加载 / 提示 / 骨架 ──────────────────────────────── */
-.ep-spin{display:inline-block;border:1.6px solid currentColor;border-right-color:transparent;border-radius:999px;animation:ep-spin 800ms linear infinite;flex:none}
+.ep-copy-btn-ok{color:var(--ep-ok)!important}
+.ep-morph-icon{position:relative;display:inline-grid;place-items:center;flex:none}
+.ep-morph-a,.ep-morph-b{
+  position:absolute;inset:0;
+  transition:opacity var(--ep-dur-sm) var(--ep-ease-io),transform var(--ep-dur-sm) var(--ep-ease-spring);
+}
+.ep-morph-a{opacity:1;transform:scale(1) rotate(0deg)}
+.ep-morph-b{opacity:0;transform:scale(.55) rotate(-14deg)}
+.ep-morph-icon-done .ep-morph-a{opacity:0;transform:scale(.55) rotate(10deg)}
+.ep-morph-icon-done .ep-morph-b{opacity:1;transform:scale(1) rotate(0deg)}
+
+.ep-chevron-rot{transition:transform var(--ep-dur-md) var(--ep-ease-out)}
+.ep-chevron-rot-open{transform:rotate(180deg)}
+
+.ep-icon-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:none;border-radius:7px;background:transparent;color:var(--ep-fg-3);cursor:pointer;flex:none;transition:background var(--ep-dur-xs) var(--ep-ease-io),color var(--ep-dur-xs) var(--ep-ease-io),transform var(--ep-dur-xs) var(--ep-ease-out)}
+.ep-icon-btn:active:not(:disabled){transform:scale(.93)}
+.ep-icon-btn:disabled{opacity:.4;cursor:not-allowed}
+
+.ep-confirm-wrap{
+  position:relative;overflow:hidden;
+  display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:30px;
+  padding:4px 8px 6px;border-radius:9px;
+  background:color-mix(in srgb,var(--ep-err-fill) 8%,var(--ep-surface));
+  border:1px solid color-mix(in srgb,var(--ep-err) 30%,transparent);
+  animation:ep-confirm-in var(--ep-dur-sm) var(--ep-ease-out) both;
+}
+.ep-confirm-copy{font-size:10.5px;color:var(--ep-fg-2);max-width:260px;line-height:1.45}
+.ep-confirm-timer{
+  position:absolute;left:0;right:0;bottom:0;height:2px;
+  background:color-mix(in srgb,var(--ep-err) 55%,transparent);
+  transform-origin:left center;
+  animation:ep-countdown 4200ms linear both;
+}
+
+/* ── 加载 / 提示 / 骨架（纯 GPU 合成）───────────────────── */
+.ep-spin{display:inline-block;border:1.6px solid currentColor;border-right-color:transparent;border-radius:999px;animation:ep-spin 720ms linear infinite;flex:none}
 .ep-toast{
   position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:80;
   display:flex;align-items:center;gap:7px;padding:9px 11px;border-radius:10px;
   background:var(--ep-surface);border:1px solid var(--ep-line);border-left:3px solid var(--ep-accent);
-  color:var(--ep-fg-2);font-size:12px;box-shadow:0 10px 34px rgba(0,0,0,.22);
+  color:var(--ep-fg);font-size:12px;box-shadow:0 12px 36px rgba(0,0,0,.24);
   max-width:min(540px,calc(100vw - 24px));animation:ep-toast-in var(--ep-dur-md) var(--ep-ease-out) both;
 }
-.ep-toast-ok{border-left-color:var(--ep-ok)}
-.ep-toast-warn{border-left-color:var(--ep-warn)}
-.ep-toast-error{border-left-color:var(--ep-err)}
-.ep-toast-out{animation:ep-toast-out 160ms var(--ep-ease-exit) both}
+.ep-toast-ok{border-left-color:var(--ep-ok-fill)}
+.ep-toast-warn{border-left-color:var(--ep-warn-fill)}
+.ep-toast-error{border-left-color:var(--ep-err-fill)}
+.ep-toast-out{animation:ep-toast-out var(--ep-dur-sm) var(--ep-ease-exit) both}
 .ep-toast-text{min-width:0;flex:1;line-height:1.45;overflow-wrap:anywhere}
+
 .ep-skeleton{display:flex;flex-direction:column;gap:8px;padding:4px 0}
-.ep-skeleton-line{display:block;height:10px;border-radius:999px;background:linear-gradient(90deg,var(--ep-line),var(--ep-surface-2),var(--ep-line));background-size:200% 100%;animation:ep-shimmer 1.4s linear infinite}
+.ep-skeleton-line{
+  position:relative;overflow:hidden;display:block;height:10px;border-radius:999px;
+  background:color-mix(in srgb,var(--ep-line) 85%,transparent);
+}
+.ep-skeleton-line::after{
+  content:'';position:absolute;inset:0;
+  background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--ep-fg) 8%,transparent),transparent);
+  transform:translateX(-100%);
+  animation:ep-sheen 1.4s var(--ep-ease-io) infinite;
+}
 .ep-skeleton-line-1{width:100%}
 .ep-skeleton-line-2{width:74%}
 .ep-skeleton-line-3{width:88%}
 .ep-state-center{flex:1;display:grid;place-items:center;min-height:380px;padding:12px 0}
 .ep-boot{display:flex;flex-direction:column;gap:14px;padding:8px 0}
 .ep-num{font-variant-numeric:tabular-nums}
+
+/* ── 统一状态切换入场类 ──────────────────────────────── */
 .ep-rise{animation:ep-rise-in var(--ep-dur-md) var(--ep-ease-out) both}
-.ep-enter{animation:ep-fade-in var(--ep-dur-md) var(--ep-ease-out) both}
+.ep-content-in{animation:ep-content-in var(--ep-dur-sm) var(--ep-ease-out) both}
+.ep-view-from-right{animation:ep-slide-from-right var(--ep-dur-md) var(--ep-ease-out) both}
+.ep-view-from-left{animation:ep-slide-from-left var(--ep-dur-md) var(--ep-ease-out) both}
+.ep-pane-from-right{animation:ep-pane-from-right var(--ep-dur-sm) var(--ep-ease-out) both}
+.ep-pane-from-left{animation:ep-pane-from-left var(--ep-dur-sm) var(--ep-ease-out) both}
+.ep-pop-in{animation:ep-pop-in var(--ep-dur-sm) var(--ep-ease-spring) both}
+.ep-nudge{animation:ep-nudge var(--ep-dur-md) var(--ep-ease-io) both}
 
 /* ── 悬停（仅指针设备）──────────────────────────────── */
 @media (hover:hover){
-  .ep-roster-summary:hover{background:var(--ep-surface);border-color:var(--ep-line-strong);color:var(--ep-fg)}
-  .ep-seg-btn:hover{color:var(--ep-fg-2)}
+  .ep-seg-btn:hover{color:var(--ep-fg)}
   .ep-composer-preset:hover{background:var(--ep-surface-2);color:var(--ep-fg-2)}
-  .ep-btn-primary:hover{background:var(--ep-accent-strong);border-color:var(--ep-accent-strong)}
-  .ep-btn-secondary:hover{background:color-mix(in srgb,var(--ep-surface-2) 74%,var(--ep-fg-3));color:var(--ep-fg)}
-  .ep-btn-ghost:hover{background:var(--ep-surface-2);color:var(--ep-fg-2)}
-  .ep-btn-danger:hover{background:color-mix(in srgb,var(--ep-err) 10%,transparent);color:var(--ep-err)}
-  .ep-icon-btn:hover{background:var(--ep-surface-2);color:var(--ep-fg)}
+  .ep-composer-preset:hover .ep-composer-preset-chevron{transform:translateX(2px)}
+  .ep-verdict-more:hover svg{transform:translateY(1.5px)}
+  .ep-btn-primary:hover:not(:disabled){background:var(--ep-accent-hover);border-color:var(--ep-accent-hover)}
+  .ep-btn-secondary:hover:not(:disabled){background:color-mix(in srgb,var(--ep-surface-2) 76%,var(--ep-fg-3));color:var(--ep-fg)}
+  .ep-btn-ghost:hover:not(:disabled){background:var(--ep-surface-2);color:var(--ep-fg)}
+  .ep-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--ep-err) 11%,transparent);color:var(--ep-err)}
+  .ep-btn-danger-solid:hover:not(:disabled){filter:brightness(1.06)}
+  .ep-icon-btn:hover:not(:disabled){background:var(--ep-surface-2);color:var(--ep-fg)}
   .ep-run:hover{border-color:var(--ep-line-strong)}
-  .ep-roster-row:hover{background:var(--ep-surface-2)}
-  .ep-roster-row-on:hover{background:color-mix(in srgb,var(--ep-accent) 17%,transparent)}
+  .ep-roster-item:hover:not(.ep-roster-item-disabled){background:var(--ep-surface-2)}
+  .ep-roster-item-on:hover:not(.ep-roster-item-disabled){background:color-mix(in srgb,var(--ep-accent) 19%,transparent)}
   .ep-pipe-item:hover{background:var(--ep-surface-2);border-color:var(--ep-line-strong)}
   .ep-chip:hover{color:var(--ep-fg-2);border-color:var(--ep-line-strong)}
-  .ep-chip-on:hover{color:var(--ep-accent);border-color:transparent}
+  .ep-chip-on:hover{color:var(--ep-accent-ink);border-color:transparent}
   .ep-target-chip:hover{color:var(--ep-fg-2);border-color:var(--ep-line-strong)}
   .ep-timeline-item:hover{background:var(--ep-surface-2)}
-  .ep-filter-btn:hover{color:var(--ep-fg-2)}
-  .ep-select:hover{border-color:var(--ep-line-strong)}
+  .ep-filter-btn:hover{color:var(--ep-fg)}
+  .ep-select:hover:not(:disabled){border-color:var(--ep-line-strong)}
 }
 
-/* ── 浅色主题 ────────────────────────────────────────── */
+/* ── 浅色主题（全语义色达 WCAG AA 对比度）─────────────── */
+body[data-ds-light-theme] .ep-scroll-shell,
 body[data-ds-light-theme] .ep-panel{
+  --ep-accent:#4657e6;
+  --ep-accent-ink:#3c4cd6;
+  --ep-accent-strong:#3746cb;
+  --ep-accent-hover:#2e3cb8;
+  --ep-accent-soft:color-mix(in srgb,#4657e6 11%,transparent);
+  --ep-link:#3c4cd6;
+  --ep-ok:#047857;
+  --ep-ok-fill:#059669;
+  --ep-warn:#9a4208;
+  --ep-warn-fill:#d97706;
+  --ep-err:#dc2626;
+  --ep-err-fill:#dc2626;
   --ep-base:#fafafa;
   --ep-surface:#ffffff;
   --ep-surface-2:#f4f4f5;
   --ep-fg:#18181b;
   --ep-fg-2:#3f3f46;
-  --ep-fg-3:#71717a;
+  --ep-fg-3:#52525b;
   --ep-line:color-mix(in srgb,#000 11%,transparent);
-  --ep-line-strong:color-mix(in srgb,#000 20%,transparent);
-  --ep-accent-soft:color-mix(in srgb,#5b6cff 10%,transparent);
+  --ep-line-strong:color-mix(in srgb,#000 22%,transparent);
 }
 body[data-ds-light-theme] .ep-mark,
-body[data-ds-light-theme] .ep-empty-mark{box-shadow:0 8px 22px color-mix(in srgb,#5b6cff 22%,transparent),inset 0 1px 0 rgba(255,255,255,.36)}
-body[data-ds-light-theme] .ep-toast{box-shadow:0 10px 34px rgba(0,0,0,.12)}
-body[data-ds-light-theme] .ep-seg-indicator{box-shadow:0 1px 2px rgba(0,0,0,.08),inset 0 1px 0 rgba(255,255,255,.8)}
-body[data-ds-light-theme] .ep-run-live{background:linear-gradient(180deg,color-mix(in srgb,#5b6cff 4%,#fff),#fff)}
-body[data-ds-light-theme] .ep-composer{background:linear-gradient(180deg,color-mix(in srgb,#5b6cff 5%,#fff),#fff)}
+body[data-ds-light-theme] .ep-empty-mark{box-shadow:0 8px 22px color-mix(in srgb,#4657e6 22%,transparent),inset 0 1px 0 rgba(255,255,255,.36)}
+body[data-ds-light-theme] .ep-toast{box-shadow:0 12px 34px rgba(0,0,0,.12)}
+body[data-ds-light-theme] .ep-seg{background:#ebebef;border-color:color-mix(in srgb,#000 10%,transparent)}
+body[data-ds-light-theme] .ep-seg-indicator{background:#ffffff;box-shadow:none}
+body[data-ds-light-theme] .ep-run-live{background:linear-gradient(180deg,color-mix(in srgb,#4657e6 4%,#fff),#fff)}
+body[data-ds-light-theme] .ep-composer{background:linear-gradient(180deg,color-mix(in srgb,#4657e6 4.5%,#fff),#fff)}
 
 /* ── 窄屏 ────────────────────────────────────────────── */
 @media (max-width:760px){
-  .ep-panel{padding:16px 12px 42px;gap:16px}
+  .ep-panel{padding:16px 12px 42px;gap:14px}
   .ep-head{flex-direction:column;align-items:stretch;gap:12px}
-  .ep-head-right{justify-content:space-between;width:100%}
-  .ep-roster-summary{flex:1;min-width:0}
-  .ep-roster-summary-extra{display:none}
+  .ep-head-right{justify-content:flex-start;width:100%}
   .ep-brand-copy h1{font-size:18px}
   .ep-brand-copy p{font-size:11.5px}
   .ep-composer{padding:12px}
@@ -4014,7 +4995,7 @@ body[data-ds-light-theme] .ep-composer{background:linear-gradient(180deg,color-m
   .ep-composer-preset{padding-left:0}
   .ep-composer-body{flex-direction:column;align-items:stretch}
   .ep-composer-actions{justify-content:flex-end}
-  .ep-textarea,.ep-input,.ep-select{font-size:16px}
+  .ep-textarea,.ep-input,.ep-select,.ep-session-select{font-size:16px}
   .ep-select{height:38px}
   .ep-select-sm{font-size:14px;height:34px}
   .ep-btn{min-height:34px}
@@ -4030,14 +5011,17 @@ body[data-ds-light-theme] .ep-composer{background:linear-gradient(180deg,color-m
   .ep-run-subtitle{white-space:normal;max-width:100%}
   .ep-stages{grid-template-columns:1fr;gap:10px}
   .ep-stage{padding-top:0;padding-left:30px;min-height:34px}
-  .ep-stage::before{top:20px;left:9px;right:auto;bottom:-12px;width:1px;height:auto}
-  .ep-stage:last-child::before{display:none}
+  .ep-stage::before,.ep-stage::after{top:22px;left:9.25px;right:auto;bottom:-10px;width:1.5px;height:auto}
+  .ep-stage::after{transform:scaleY(0);transform-origin:top center}
+  .ep-stage-done::after,.ep-stage-degraded::after{transform:scaleY(1)}
+  .ep-stage-running::after{transform:scaleY(.52)}
+  .ep-stage:last-child::before,.ep-stage:last-child::after{display:none}
   .ep-stage-node{top:0}
   .ep-expert-meters{grid-template-columns:1fr;gap:7px}
   .ep-expert-top{gap:6px}
   .ep-expert-route{max-width:100%}
   .ep-expert-done{margin-left:0}
-  .ep-run-actions .ep-btn{flex:1 1 auto}
+  .ep-run-actions .ep-btn{flex:0 1 auto}
   .ep-detail-head{flex-direction:column;align-items:flex-start}
   .ep-timeline-item{grid-template-columns:40px minmax(0,1fr);row-gap:2px}
   .ep-timeline-sum{grid-column:1 / -1}
@@ -4059,6 +5043,7 @@ body[data-ds-light-theme] .ep-composer{background:linear-gradient(180deg,color-m
   .ep-toast{bottom:12px;width:calc(100vw - 24px)}
   .ep-run-stats{gap:6px}
   .ep-history-head{align-items:flex-start;flex-direction:column}
+  .ep-confirm-wrap{width:100%}
 }
 
 @media (max-width:420px){
@@ -4077,19 +5062,31 @@ body[data-ds-light-theme] .ep-composer{background:linear-gradient(180deg,color-m
     transition-duration:.01ms!important;
     scroll-behavior:auto!important;
   }
-  .ep-live-dot::after,.ep-tool-dot,.ep-stage-pulse{animation:none!important}
-  .ep-live-dot::after{display:none}
+  .ep-live-dot::after,.ep-stage-running .ep-stage-node::after,.ep-tool-dot,.ep-stage-pulse,.ep-skeleton-line::after,.ep-section-flash::after{animation:none!important}
+  .ep-live-dot::after,.ep-stage-running .ep-stage-node::after,.ep-skeleton-line::after,.ep-section-flash::after{display:none}
+  .ep-confirm-timer{display:none}
 }
 
-/* ── 关键帧 ──────────────────────────────────────────── */
-@keyframes ep-rise-in{from{opacity:0;transform:translateY(var(--ep-dist-md)) scale(.995)}to{opacity:1;transform:none}}
-@keyframes ep-fade-in{from{opacity:0;transform:translateY(var(--ep-dist-xs))}to{opacity:1;transform:none}}
-@keyframes ep-tool-in{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
-@keyframes ep-pulse{0%{opacity:.45;transform:scale(.92)}50%{opacity:1;transform:scale(1.06)}100%{opacity:.45;transform:scale(.92)}}
+/* ── 关键帧（仅合成属性 transform / opacity）───────────── */
+@keyframes ep-rise-in{from{opacity:0;transform:translateY(var(--ep-dist-md)) scale(.994)}to{opacity:1;transform:none}}
+@keyframes ep-content-in{from{opacity:0;transform:translateY(var(--ep-dist-xs))}to{opacity:1;transform:none}}
+@keyframes ep-slide-from-right{from{opacity:0;transform:translateX(var(--ep-dist-sm))}to{opacity:1;transform:none}}
+@keyframes ep-slide-from-left{from{opacity:0;transform:translateX(calc(var(--ep-dist-sm) * -1))}to{opacity:1;transform:none}}
+@keyframes ep-pane-from-right{from{opacity:0;transform:translateX(var(--ep-dist-sm))}to{opacity:1;transform:none}}
+@keyframes ep-pane-from-left{from{opacity:0;transform:translateX(calc(var(--ep-dist-sm) * -1))}to{opacity:1;transform:none}}
+@keyframes ep-confirm-in{from{opacity:0;transform:translateX(var(--ep-dist-xs)) scale(.98)}to{opacity:1;transform:none}}
+@keyframes ep-tool-in{from{opacity:0;transform:translateY(calc(var(--ep-dist-xs) * -1))}to{opacity:1;transform:none}}
+@keyframes ep-pop-in{from{opacity:0;transform:scale(.68)}to{opacity:1;transform:scale(1)}}
+@keyframes ep-lock-in{from{opacity:0;transform:translateY(calc(var(--ep-dist-xs) / 2)) scale(.82)}to{opacity:1;transform:none}}
+@keyframes ep-nudge{0%,100%{transform:translateX(0)}28%{transform:translateX(-3px)}68%{transform:translateX(3px)}}
+@keyframes ep-breathe{0%,100%{opacity:.5;transform:scale(.9)}50%{opacity:1;transform:scale(1.06)}}
+@keyframes ep-halo{0%{opacity:.48;transform:scale(.94)}65%{opacity:0;transform:scale(1.45)}100%{opacity:0;transform:scale(1.45)}}
 @keyframes ep-spin{to{transform:rotate(360deg)}}
-@keyframes ep-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+@keyframes ep-sheen{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@keyframes ep-countdown{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+@keyframes ep-section-ring{0%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(1.006)}}
 @keyframes ep-toast-in{from{opacity:0;transform:translate(-50%,var(--ep-dist-sm)) scale(.985)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
-@keyframes ep-toast-out{from{opacity:1;transform:translate(-50%,0) scale(1)}to{opacity:0;transform:translate(-50%,var(--ep-dist-xs)) scale(.99)}}
+@keyframes ep-toast-out{from{opacity:1;transform:translate(-50%,0) scale(1)}to{opacity:0;transform:translate(-50%,var(--ep-dist-xs)) scale(.985)}}
 `;
 
     return { inject: ['slots', 'sessions', 'uiWorkspace'], apply };

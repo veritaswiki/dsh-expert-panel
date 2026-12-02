@@ -81,6 +81,7 @@ export function applySettingsPatch(config, patch) {
       .filter((item) => item && item.provider && item.model);
     if (cleaned.length > 0) config.panelists = cleaned;
     else if (patch.panelists.length === 0) config.panelists = [];
+    config.maxPanelists = Math.max(1, Array.isArray(config.panelists) ? config.panelists.length : 1);
   }
   const firstPanelist = Array.isArray(config.panelists) ? config.panelists[0] : undefined;
   // auto 是持久化语义，不是一次性的值复制：后续阵容变化仍要跟随新的第一位。
@@ -187,10 +188,18 @@ export function buildRunGroups(runs, expertChildren, config = {}) {
 
   const groups = [];
   for (const run of runs.values()) {
-    const children = metas.filter((m) => m.runId === run.runId);
+    const runChildSet = Array.isArray(run.childIds) ? new Set(run.childIds) : null;
+    const children =
+      run.tier === "followup" && run.followupChild
+        ? [run.followupChild]
+        : metas.filter((m) =>
+            run.tier === "followup"
+              ? m.runId === run.runId || (runChildSet && runChildSet.has(m.childId))
+              : m.runId === run.runId,
+          );
     const byStage = { draft: [], review: [], arbiter: [], followup: [] };
     for (const meta of children) {
-      const stage = stageIdOf(meta);
+      const stage = run.tier === "followup" ? "followup" : stageIdOf(meta);
       (byStage[stage] ?? byStage.draft).push(meta);
     }
 
@@ -274,6 +283,9 @@ export function buildRunGroups(runs, expertChildren, config = {}) {
         ];
 
     const anyRunning = children.some((m) => m.status === "running");
+    const nonSkippedStages = stages.filter((s) => s.state !== "skipped" && s.state !== "pending");
+    const anyInterrupted =
+      run.status === "interrupted" || nonSkippedStages.some((s) => s.state === "interrupted");
     const failoverEvents = new Set();
     for (const meta of children) {
       for (const event of failoverEventsOf(meta)) {
@@ -285,8 +297,15 @@ export function buildRunGroups(runs, expertChildren, config = {}) {
       sessionId: run.parentId,
       tier: run.tier,
       summary: run.summary || "",
-      // 流水线自身的结局是权威：部分子专家成功也不能把失败/进行中的 run 说成完成。
-      status: run.status === "error" ? "error" : run.status === "running" || anyRunning ? "running" : "completed",
+      // 流水线自身的结局是权威：部分子专家成功也不能把失败/收尾/进行中的 run 说成完成。
+      status:
+        run.status === "error"
+          ? "error"
+          : run.status === "running" || anyRunning
+            ? "running"
+            : anyInterrupted
+              ? "interrupted"
+              : "completed",
       startedAt: run.startedAt,
       finishedAt: run.finishedAt ?? null,
       experts: run.experts,
@@ -298,6 +317,14 @@ export function buildRunGroups(runs, expertChildren, config = {}) {
         const steps = Number(m.liveSteps) || Number(m.lastTelemetry?.steps) || 0;
         return steps >= (m.maxSteps ?? maxStepsDefault);
       }),
+      ...(run.followupChild
+        ? {
+            finalText: run.followupChild.responsePreview || "",
+            promptText: run.followupChild.promptPreview || "",
+            tokens: Number(run.followupChild.lastTelemetry?.totalTokens) || 0,
+            currentTool: run.followupChild.status === "running" ? run.followupChild.currentTool || "" : "",
+          }
+        : {}),
     });
   }
   return groups.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
@@ -383,7 +410,8 @@ async function buildStateSnapshot(ctx, { config, expertChildren, runs }) {
 
       const liveChild = liveAgents?.get(childId);
       const meta = expertChildren.get(childId);
-      const isRunning = liveChild?.status === "running" || meta?.status === "running";
+      const followupActive = meta?.activeFollowup?.status === "running";
+      const isRunning = !followupActive && (liveChild?.status === "running" || meta?.status === "running");
 
       const steps = Math.max(Number(stats.steps) || 0, Number(meta?.liveSteps) || 0);
       const turns = Number(stats.turns) || outline.length || 1;
@@ -415,7 +443,7 @@ async function buildStateSnapshot(ctx, { config, expertChildren, runs }) {
         sessionTitle: String(parentTitle),
         summary: meta?.runSummary || "",
         cwd: parentRec.cwd || childRec?.cwd || "",
-        activity: isRunning ? "running" : meta?.status === "error" ? "error" : "completed",
+        activity: isRunning ? "running" : meta?.status === "error" ? "error" : meta?.status === "interrupted" ? "interrupted" : "completed",
         mode: item.mode ?? "continuable",
         createdAt: Number(item.childCreatedAt ?? item.createdAt ?? childRec?.createdAt) || 0,
         ...parseRunLabel(label),
@@ -429,7 +457,7 @@ async function buildStateSnapshot(ctx, { config, expertChildren, runs }) {
         durationMs,
         completed: !isRunning && steps > 0,
         promptPreview: typeof lastTurn?.prompt === "string" ? lastTurn.prompt : "",
-        responsePreview: typeof lastTurn?.response === "string" ? lastTurn.response : "",
+        responsePreview: meta?.finalResponsePreview || (typeof lastTurn?.response === "string" ? lastTurn.response : ""),
         teamMemberName: memberName,
         teamTasks: tasks,
         startedAt: meta?.startedAt || Number(item.childCreatedAt ?? item.createdAt ?? childRec?.createdAt) || 0,
@@ -446,7 +474,8 @@ async function buildStateSnapshot(ctx, { config, expertChildren, runs }) {
   for (const [childId, meta] of expertChildren.entries()) {
     if (runMap.has(childId)) continue;
     const liveChild = liveAgents?.get(childId);
-    const isRunning = liveChild?.status === "running" || meta.status === "running";
+    const followupActive = meta?.activeFollowup?.status === "running";
+    const isRunning = !followupActive && (liveChild?.status === "running" || meta.status === "running");
     const t = meta.lastTelemetry ?? {};
     runMap.set(childId, {
       childId,
@@ -470,7 +499,7 @@ async function buildStateSnapshot(ctx, { config, expertChildren, runs }) {
       durationMs: t.durationMs || (meta.startedAt ? Date.now() - meta.startedAt : 0),
       completed: !isRunning,
       promptPreview: "",
-      responsePreview: "",
+      responsePreview: meta.finalResponsePreview || "",
       teamMemberName: meta.memberName || "",
       teamTasks: meta.taskId ? [{ id: meta.taskId, status: isRunning ? "in_progress" : "completed", subject: meta.stageLabel }] : [],
       startedAt: meta.startedAt || 0,
@@ -725,18 +754,47 @@ export function registerExpertPanelHttp(ctx, { config, expertChildren, manualCon
               const body = await readJsonBody(req);
               const { childId, sessionId } = body ?? {};
               let stoppedCount = 0;
+              const liveAgents = ctx.get?.("agents");
+              const handledChildren = new Set();
+              const interruptActiveChild = (cid, meta, fallbackParentId) => {
+                if (!cid || handledChildren.has(cid)) return false;
+                const liveRunning = liveAgents?.get?.(cid)?.status === "running";
+                const followupMeta = meta?.activeFollowup || null;
+                if (followupMeta) {
+                  if (followupMeta.status !== "running" && !liveRunning) return false;
+                  handledChildren.add(cid);
+                  const parentId = meta?.rootId || meta?.parentId || fallbackParentId;
+                  try {
+                    if (parentId) ctx.subagents.interrupt(cid, { kind: "user", parentSessionId: parentId });
+                    const resident = ctx.subagents.manager?.resident?.get(cid);
+                    if (resident?.handle?.agent) resident.handle.agent.cancel({ kind: "user" });
+                    followupMeta.userStopped = true;
+                    followupMeta.status = "interrupted";
+                    return true;
+                  } catch {
+                    return false;
+                  }
+                }
+                const childRunning = meta?.status === "running" || liveRunning;
+                if (!childRunning) return false;
+                handledChildren.add(cid);
+                const parentId = meta?.rootId || meta?.parentId || fallbackParentId;
+                try {
+                  if (parentId) ctx.subagents.interrupt(cid, { kind: "user", parentSessionId: parentId });
+                  const resident = ctx.subagents.manager?.resident?.get(cid);
+                  if (resident?.handle?.agent) resident.handle.agent.cancel({ kind: "user" });
+                  if (meta) {
+                    meta.userStopped = true;
+                    meta.status = "interrupted";
+                  }
+                  return true;
+                } catch {
+                  return false;
+                }
+              };
               if (childId) {
                 const meta = expertChildren.get(childId);
-                const parentId = meta?.rootId || meta?.parentId || sessionId;
-                try {
-                  if (parentId) ctx.subagents.interrupt(childId, { kind: "user", parentSessionId: parentId });
-                  const resident = ctx.subagents.manager?.resident?.get(childId);
-                  if (resident?.handle?.agent) resident.handle.agent.cancel({ kind: "user" });
-                  if (meta) meta.status = "interrupted";
-                  stoppedCount += 1;
-                } catch {
-                  /* ignore */
-                }
+                if (interruptActiveChild(childId, meta, sessionId)) stoppedCount += 1;
               }
               if (sessionId) {
                 const ctrls = manualControllers.get(sessionId);
@@ -748,20 +806,14 @@ export function registerExpertPanelHttp(ctx, { config, expertChildren, manualCon
                 }
                 for (const [cid, m] of expertChildren.entries()) {
                   if (m.rootId === sessionId || m.parentId === sessionId) {
-                    try {
-                      ctx.subagents.interrupt(cid, { kind: "user", parentSessionId: sessionId });
-                      m.status = "interrupted";
-                      stoppedCount += 1;
-                    } catch {
-                      /* ignore */
-                    }
+                    if (interruptActiveChild(cid, m, sessionId)) stoppedCount += 1;
                   }
                 }
               }
               sendJson(res, 200, { ok: true, stoppedCount });
               return;
             }
-sendJson(res, 404, { error: `Unknown endpoint: ${action}` });
+            sendJson(res, 404, { error: `Unknown endpoint: ${action}` });
           } catch (error) {
             sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) });
           }
