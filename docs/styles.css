@@ -226,8 +226,8 @@ main {
   background-clip: text;
   color: transparent;
 }
-.mobile-break { display: none; }
 
+.nowrap { white-space: nowrap; }
 .lead {
   max-width: 600px;
   margin: 22px 0 0;
@@ -715,7 +715,6 @@ main {
   main { padding: 0 16px 56px; }
   .section { padding: 60px 0; }
   .hero h1 { font-size: clamp(34px, 10.5vw, 46px); }
-  .mobile-break { display: inline; }
   .hero-facts { gap: 18px; }
   .pipeline-grid, .feature-grid, .stat-row, .cmd-grid { grid-template-columns: 1fr; }
   .step { grid-template-columns: 1fr; }

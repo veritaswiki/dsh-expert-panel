@@ -14,9 +14,9 @@
     "nav.install": "安装",
     "nav.develop": "开发",
     "hero.eyebrow": "DeepSeek Harness 插件 · 0.3.0",
-    "hero.title": "主力模型卡住时，<br><span>让专家团把结论<br class=\"mobile-break\">带回来。</span>",
+    "hero.title": "主力模型卡住时，<br><span>让专家团把结论<br>带回来。</span>",
     "hero.lead":
-      "① 并行取证 → ② 交叉互审 → ③ 终裁定稿。步数与有效工时双重收口，保证每次召唤都有结论；所有模型只从 DSH 模型选择目录中选。",
+      "① 并行取证 → ② 交叉互审 → ③ 终裁定稿。步数与有效工时<span class=\"nowrap\">双重收口</span>，保证每次召唤都有结论；<br>模型只从 DSH 模型目录中选。",
     "hero.install": "开始安装",
     "hero.github": "查看 GitHub",
     "hero.fact1": "阶段固定流水线",
@@ -123,7 +123,7 @@
     "hero.eyebrow": "DeepSeek Harness plugin · 0.3.0",
     "hero.title": "When the main model is stuck,<br><span>the panel brings back a conclusion.</span>",
     "hero.lead":
-      "① Parallel evidence → ② Cross-review → ③ Arbiter verdict. Step and active-work wrap-up guards guarantee a conclusion every time; every model comes from DSH's own model picker.",
+      "① Parallel evidence → ② Cross-review → ③ Arbiter verdict. Step and <span class=\"nowrap\">active-work wrap-up</span> guards guarantee a conclusion every time; every model comes from DSH's own model picker.",
     "hero.install": "Install",
     "hero.github": "View GitHub",
     "hero.fact1": "fixed stages",
