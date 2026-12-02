@@ -993,7 +993,7 @@ function buildMainAgentPromptSection(config) {
     `- 每位召集的专家都会自动注册为当前会话的编队队友（Teammate）并绑定共享任务，你可随时对已有专家发起第 2/3 轮深度追问或补充验证。`,
     "",
     `### 收到指派单后的接力规范`,
-    `专家团处理完毕会下发 **《专家团裁决与后续工作部署指派单》**（附带不可伪造的子会话工具调用与文件改动取证账本）。收到后你必须：`,
+    `DSH 专家团处理完毕会下发 **《裁决与后续工作部署指派单》**（附带不可伪造的子会话工具调用与文件改动取证账本）。收到后你必须：`,
     `1. **无条件采纳**其根因裁决与红线约束，切勿回退或覆盖专家已改动的代码；`,
     `2. **立即认领**指派给你的 Step 清单，用 \`todo_write\` 同步进度；`,
     `3. **直接动手执行**剩余编码、清理与验证，让原流程无缝继续，无需再次反问用户。`,
@@ -1154,7 +1154,7 @@ export function apply(ctx, rawConfig = {}) {
       activeTaskId = createdTask?.id;
     }
 
-    const maxSteps = readOnly ? Math.max(12, Math.min(config.maxStepsPerExpert, 20)) : config.maxStepsPerExpert;
+    const maxSteps = config.maxStepsPerExpert ?? 30;
     const meta = {
       childId,
       parentId: parent.id,
@@ -1335,7 +1335,12 @@ export function apply(ctx, rawConfig = {}) {
     meta.activeWorkMs = Math.max(0, finalWallMs - (toolActiveMs + finalToolHoldMs));
     const telemetry = extractChildTelemetry(meta);
     meta.lastTelemetry = telemetry;
-    meta.status = settled.stopReason === "completed" ? "completed" : settled.stopReason;
+    meta.status =
+      meta.userStopped || meta.status === "interrupted"
+        ? "interrupted"
+        : settled.stopReason === "completed"
+          ? "completed"
+          : settled.stopReason;
     meta.currentTool = "";
 
     let text = extractTextFromBlocks(settled.output);
@@ -1367,6 +1372,7 @@ export function apply(ctx, rawConfig = {}) {
       (settled.stopReason === "aborted" || settled.stopReason === "max-tokens") &&
       telemetry.steps >= 3 &&
       !meta.wrapupTried &&
+      !meta.userStopped &&
       !signal?.aborted
     ) {
       meta.wrapupTried = true;
@@ -1390,7 +1396,7 @@ export function apply(ctx, rawConfig = {}) {
           if (text2) {
             text = text2;
             settled = settled2;
-            meta.status = "completed";
+            if (!meta.userStopped) meta.status = "completed";
           }
         }
       } catch {
@@ -1408,13 +1414,29 @@ export function apply(ctx, rawConfig = {}) {
           ? "连续 5 分钟无流式响应/工具进展，触发防卡死熔断"
           : `已达单轮有效工作时长上限（${Math.round((config.expertTimeoutSeconds ?? 1800) / 60)} 分钟，不含工具执行等待）`;
       const banner = `> ⏱️ **${reasonDesc}，系统已自动收尾并提取已完成成果**`;
-      text = text ? `${banner}\n\n${text}` : `${banner}\n\n（本轮未产出正文，已保留 ${telemetry.steps} 步 / ${telemetry.totalTools} 次工具调用的排查痕迹，可在「专家团」页签查看完整轨迹。）`;
+      text = text ? `${banner}\n\n${text}` : `${banner}\n\n（本轮未产出正文，已保留 ${telemetry.steps} 步 / ${telemetry.totalTools} 次工具调用的排查痕迹，可在「DSH 专家团」页签查看完整轨迹。）`;
+    }
+    if (text) {
+      meta.finalResponsePreview = text;
     }
 
-    // 灾备路由：某位专家在第 1 步就以 0 输出失败（鉴权 / 上游 403 / 流超时）时，换一条路由重跑一次。
-    // 不依赖任何具体 provider / model 字面量：优先同 provider 下的另一条路由，其次任意另一位取证专家的路由。
-    if (settled.stopReason === "error" && !text && telemetry.steps <= 2 && config.panelists.length > 0) {
-      const candidates = config.panelists.filter((p) => p && p.provider && p.model && !sameRoute(p, expert));
+    // 灾备路由：某位专家在第 1 步就以 0 输出失败（鉴权 / 上游 403 / 流超时）时，换一条未尝试过的路由重跑。
+    // 排除 failoverHistory 里所有已走过的路由并限制最大跳数，杜绝多路由同时故障时的无限乒乓递归。
+    const priorHistory = Array.isArray(meta.failoverHistory) ? meta.failoverHistory : [];
+    const MAX_FAILOVER_HOPS = 4;
+    if (
+      settled.stopReason === "error" &&
+      !text &&
+      telemetry.steps <= 2 &&
+      config.panelists.length > 0 &&
+      priorHistory.filter((ev) => ev?.role === "target").length < MAX_FAILOVER_HOPS
+    ) {
+      const triedRoutes = new Set([routeOf(expert)]);
+      for (const ev of priorHistory) {
+        if (ev?.from) triedRoutes.add(ev.from);
+        if (ev?.to) triedRoutes.add(ev.to);
+      }
+      const candidates = config.panelists.filter((p) => p && p.provider && p.model && !triedRoutes.has(routeOf(p)));
       const fallback = candidates.find((p) => p.provider === expert.provider) ?? candidates[0];
       if (fallback) {
         const failover = {
@@ -1425,8 +1447,9 @@ export function apply(ctx, rawConfig = {}) {
         };
         const sourceEvent = { ...failover, role: "source" };
         const targetEvent = { ...failover, role: "target" };
-        meta.failoverHistory = [...(Array.isArray(meta.failoverHistory) ? meta.failoverHistory : []), sourceEvent];
+        meta.failoverHistory = [...priorHistory, sourceEvent];
         meta.failover = sourceEvent;
+        const stageWord = roleTag === "review" ? "互审" : roleTag === "final" ? "终裁" : "会诊";
         try {
           return await runExpert({
             parent,
@@ -1435,7 +1458,7 @@ export function apply(ctx, rawConfig = {}) {
             roleTag,
             stageLabel: `${stageLabel || "会诊"}(灾备)`,
             readOnly,
-            label: `${label}·灾备`,
+            label: `${RUN_LABEL_PREFIX}·${stageWord}·${fallback.label}·灾备`,
             promptBlocks,
             signal,
             contextMode,
@@ -1545,13 +1568,18 @@ export function apply(ctx, rawConfig = {}) {
       );
     }
 
+    const prevLiveSteps = meta.liveSteps ?? 0;
+    const prevNudged = meta.nudged === true;
+    const prevTimeLocked = meta.timeBudgetLocked === true;
+    const prevActiveWorkMs = meta.activeWorkMs ?? 0;
     if (typeof readOnlyOverride === "boolean") {
       meta.readOnly = readOnlyOverride;
     }
-    meta.startedAt = Date.now();
-    meta.activeWorkMs = 0;
+    // 追问开启全新一轮步数/工时护栏，但不篡改原已完成 run 的 meta.status / stageLabel / startedAt。
+    meta.liveSteps = 0;
+    meta.nudged = false;
     meta.timeBudgetLocked = false;
-    meta.stageLabel = "多轮追问";
+    meta.activeWorkMs = 0;
     if (meta.session) {
       meta.startSeq = meta.session.seq;
     }
@@ -1559,6 +1587,33 @@ export function apply(ctx, rawConfig = {}) {
     const expert = expertFromMeta(config, meta);
     const run = runs.get(runId);
     if (run && !run.childIds.includes(meta.childId)) run.childIds.push(meta.childId);
+
+    const followupStartedAt = Date.now();
+    const followupChild = {
+      childId: meta.childId,
+      runId,
+      parentId: root.id,
+      rootId: root.id,
+      expertLabel: meta.expertLabel || expert.label,
+      expertRoute: meta.expertRoute || routeOf(expert),
+      roleTag: "followup",
+      trigger: "followup",
+      stageLabel: "多轮追问",
+      status: "running",
+      userStopped: false,
+      startedAt: followupStartedAt,
+      liveSteps: 0,
+      maxSteps: meta.maxSteps ?? config.maxStepsPerExpert ?? 30,
+      activeWorkMs: 0,
+      timeBudgetLocked: false,
+      emptyConclusion: false,
+      currentTool: "",
+      promptPreview: question,
+      responsePreview: "",
+      lastTelemetry: null,
+    };
+    if (run) run.followupChild = followupChild;
+    meta.activeFollowup = followupChild;
 
     const followupPrompt = [
       `# ⚡ 主控（Lead）对你的第 2+ 轮深度追问与复核请求`,
@@ -1568,27 +1623,55 @@ export function apply(ctx, rawConfig = {}) {
       `请基于你此前在本会话中已排查的代码上下文继续深挖，必要时补充运行工具验证，并在结束前通过 \`send_message({ target: "lead", message: "【追问复核快报】..." })\` 同步结论摘要。`,
     ].join("\n");
 
-    const agentTeams = ctx.get("agentTeams");
-    if (agentTeams && meta.memberName) {
-      await agentTeams.sendMessage(root, {
-        target: meta.memberName,
-        content: [{ type: "text", text: followupPrompt }],
-        signal,
-      });
-    } else {
-      await ctx.subagents.sendMessage(root, meta.childId, [{ type: "text", text: followupPrompt }], { signal });
-    }
-
-    // Wait for the resumed activation in SubagentManager to settle
-    const activation = ctx.subagents.manager?.resident?.get(meta.childId);
     let settled = { output: [], stopReason: "completed" };
-    if (activation?.result?.promise) {
-      settled = await activation.result.promise;
+    try {
+      const agentTeams = ctx.get("agentTeams");
+      if (agentTeams && meta.memberName) {
+        await agentTeams.sendMessage(root, {
+          target: meta.memberName,
+          content: [{ type: "text", text: followupPrompt }],
+          signal,
+        });
+      } else {
+        await ctx.subagents.sendMessage(root, meta.childId, [{ type: "text", text: followupPrompt }], { signal });
+      }
+
+      // Wait for the resumed activation in SubagentManager to settle
+      const activation = ctx.subagents.manager?.resident?.get(meta.childId);
+      if (activation?.result?.promise) {
+        settled = await activation.result.promise;
+      }
+      followupChild.status =
+        followupChild.userStopped || followupChild.status === "interrupted" || signal?.aborted
+          ? "interrupted"
+          : settled.stopReason === "completed"
+            ? "completed"
+            : settled.stopReason || "completed";
+    } catch (error) {
+      followupChild.status =
+        followupChild.userStopped || followupChild.status === "interrupted" || signal?.aborted
+          ? "interrupted"
+          : "error";
+      throw error;
+    } finally {
+      followupChild.currentTool = "";
+      followupChild.activeWorkMs = Math.max(Number(meta.activeWorkMs) || 0, Math.max(0, Date.now() - followupStartedAt));
+      meta.activeFollowup = null;
+      meta.liveSteps = prevLiveSteps;
+      meta.nudged = prevNudged;
+      meta.timeBudgetLocked = prevTimeLocked;
+      meta.activeWorkMs = prevActiveWorkMs;
     }
 
     const text = extractTextFromBlocks(settled.output);
-    const telemetry = extractChildTelemetry(meta);
-    meta.lastTelemetry = telemetry;
+    const telemetry = extractChildTelemetry({
+      ...meta,
+      startedAt: followupStartedAt,
+      activeWorkMs: followupChild.activeWorkMs,
+    });
+    followupChild.responsePreview = text;
+    followupChild.lastTelemetry = telemetry;
+    followupChild.liveSteps = telemetry.steps || followupChild.liveSteps;
 
     for (const file of [...telemetry.filesWritten, ...telemetry.filesRead]) {
       let set = callLocationsByChild.get(runId);
@@ -1599,14 +1682,15 @@ export function apply(ctx, rawConfig = {}) {
       set.add(file);
     }
 
-
+    const interrupted = Boolean(followupChild.userStopped || followupChild.status === "interrupted" || signal?.aborted);
+    const stopReason = interrupted ? "interrupted" : settled.stopReason;
     const telemetryRecord = {
       childId: meta.childId,
       memberName: meta.memberName,
       taskId: meta.taskId,
       stageLabel: "多轮追问",
       expert,
-      stopReason: settled.stopReason,
+      stopReason,
       telemetry,
       failover: meta.failover ?? null,
       failoverHistory: Array.isArray(meta.failoverHistory) ? meta.failoverHistory : meta.failover ? [meta.failover] : [],
@@ -1616,7 +1700,8 @@ export function apply(ctx, rawConfig = {}) {
       childId: meta.childId,
       memberName: meta.memberName,
       taskId: meta.taskId,
-      stopReason: settled.stopReason,
+      stopReason,
+      interrupted,
       text,
       expert,
       telemetry,
@@ -1624,13 +1709,14 @@ export function apply(ctx, rawConfig = {}) {
     };
   }
 
-  /** Tier 1: cheap experts diagnose in parallel, then cross-review each other. */
-  async function runReviewPipeline({ parent, packet, signal, contextMode, runId, guidance, selectedPanelists, writeScopes, problemSummary, enableArbiter }) {
-    const pool = Array.isArray(selectedPanelists) && selectedPanelists.length > 0 ? selectedPanelists : config.panelists;
-    if (pool.length === 0) {
-      throw new Error("专家库（panelists）为空，无法进行专家团会诊。请在插件配置中至少添加一位便宜专家，或改用 final 层级。");
+  /** Multi-round review pipeline: parallel evidence → cross-review → optional arbiter. */
+  async function runReviewPipeline({ parent, packet, attachments, signal, contextMode, runId, guidance, selectedPanelists, writeScopes, problemSummary, enableArbiter }) {
+    const rawPool = Array.isArray(selectedPanelists) && selectedPanelists.length > 0 ? selectedPanelists : config.panelists;
+    const chosen = (Array.isArray(rawPool) ? rawPool : []).filter((expert) => expert && expert.provider && expert.model);
+    if (chosen.length === 0) {
+      throw new Error(rosterSetupHint(config) ?? "DSH 专家团还没有配置取证阵容，请先在设置页至少选择一位取证专家。");
     }
-    const chosen = pool.slice(0, Math.max(1, config.maxPanelists));
+    const extraAttachments = Array.isArray(attachments) ? attachments : [];
     const root = resolveRootAgent(ctx, parent) ?? parent;
     const shortTopic = truncateSimple(problemSummary || guidance || "疑难问题会诊", 80);
 
@@ -1670,7 +1756,7 @@ export function apply(ctx, rawConfig = {}) {
           stageLabel: `会诊#${index + 1}`,
           readOnly: true,
           label: `${RUN_LABEL_PREFIX}·会诊·${expert.label}`,
-          promptBlocks: [{ type: "text", text: packet }],
+          promptBlocks: [...extraAttachments, { type: "text", text: packet }],
           signal,
           contextMode,
           runId,
@@ -1706,9 +1792,22 @@ export function apply(ctx, rawConfig = {}) {
       digestParts.push(`### 未能完成会诊的专家\n${failures.map((f) => `- ${f.expert.label}: ${f.message}`).join("\n")}`);
     }
 
+    const isRunStopped = () => {
+      if (signal?.aborted) return true;
+      const currentRun = runs.get(runId);
+      if (!currentRun) return false;
+      for (const cid of currentRun.childIds) {
+        const m = expertChildren.get(cid);
+        if (m && (m.userStopped || m.status === "interrupted")) return true;
+      }
+      return false;
+    };
+
     let reviewText = "";
     let reviewChildId;
-    if (config.crossReview && verdicts.length >= 1) {
+    let reviewExpert = config.reviewer;
+    let reviewStopReason = "completed";
+    if (!isRunStopped() && config.crossReview && verdicts.length >= 1) {
       try {
         // Build peer-to-peer relay messages from each panelist to the reviewer
         // so `dsh-context` Fleet Comms shows genuine `panelist -> reviewer` edges!
@@ -1726,7 +1825,7 @@ export function apply(ctx, rawConfig = {}) {
           stageLabel: "交叉互审",
           readOnly: true,
           label: `${RUN_LABEL_PREFIX}·互审·${config.reviewer.label}`,
-          promptBlocks: [{ type: "text", text: crossReviewPrompt(config, packet, verdicts) }],
+          promptBlocks: [...extraAttachments, { type: "text", text: crossReviewPrompt(config, packet, verdicts) }],
           signal,
           contextMode,
           runId,
@@ -1736,31 +1835,35 @@ export function apply(ctx, rawConfig = {}) {
         });
         reviewText = review.text;
         reviewChildId = review.childId;
+        reviewExpert = review.expert || config.reviewer;
+        reviewStopReason = review.stopReason || "completed";
         telemetryRecords.push(review.telemetryRecord);
       } catch (error) {
-        reviewText = `（交叉互审未能完成：${error instanceof Error ? error.message : String(error)}）`;
+        if (!isRunStopped()) {
+          reviewText = `（交叉互审未能完成：${error instanceof Error ? error.message : String(error)}）`;
+        }
       }
     }
 
     const panelDigest = [
       ...digestParts,
-      reviewText ? `### 交叉互审与收敛结论（由「${config.reviewer.label}」汇总）\n${reviewText}` : "",
+      reviewText ? `### 交叉互审与收敛结论（由「${reviewExpert.label}」汇总）\n${reviewText}` : "",
       guidance ? `### 用户附加指示\n${guidance}` : "",
     ]
       .filter((part) => part !== "")
       .join("\n\n");
 
-    const expertsUsed = [...verdicts.map((v) => v.expert), ...(reviewText ? [config.reviewer] : [])];
+    const expertsUsed = [...verdicts.map((v) => v.expert), ...(reviewChildId ? [reviewExpert] : [])];
     const childIds = [...verdicts.map((v) => v.childId), ...(reviewChildId ? [reviewChildId] : [])];
     const stopReasons = [
       ...verdicts.map((v) => `${v.expert.label}:${v.stopReason}`),
-      ...(reviewChildId ? [`互审(${config.reviewer.label}):completed`] : []),
+      ...(reviewChildId ? [`互审(${reviewExpert.label}):${reviewStopReason}`] : []),
     ];
     let finalText = reviewText || verdicts.map((v) => v.text).join("\n\n---\n\n");
 
     // ③ 终裁定稿：把「互审收敛方案」交给终裁专家做最终把关并下发指派单。
     // 这是多轮评审流程的固定第三轮，不再是「升级」或「可选旁路」。
-    if (enableArbiter) {
+    if (!isRunStopped() && enableArbiter) {
       try {
         const arbiter = await runFinalTier({
           parent,
@@ -1772,15 +1875,18 @@ export function apply(ctx, rawConfig = {}) {
           guidance,
           writeScopes,
           problemSummary,
+          attachments: extraAttachments,
         });
-        expertsUsed.push(config.finalExpert);
+        expertsUsed.push(...arbiter.expertsUsed);
         childIds.push(...arbiter.childIds);
         stopReasons.push(...arbiter.stopReasons);
         telemetryRecords.push(...arbiter.telemetryRecords);
         finalText = arbiter.finalText || finalText;
       } catch (error) {
-        const note = `（③ 终裁定稿未能完成：${error instanceof Error ? error.message : String(error)}）`;
-        finalText = `${note}\n\n${finalText}`;
+        if (!isRunStopped()) {
+          const note = `（③ 终裁定稿未能完成：${error instanceof Error ? error.message : String(error)}）`;
+          finalText = `${note}\n\n${finalText}`;
+        }
       }
     }
 
@@ -1792,30 +1898,32 @@ export function apply(ctx, rawConfig = {}) {
       finalText,
       failures,
       telemetryRecords,
+      interrupted: isRunStopped(),
     };
   }
 
-  /** Tier 3: the expensive final arbiter, fed with the panel digest when available. */
-  async function runFinalTier({ parent, packet, panelDigest, signal, contextMode, runId, guidance, writeScopes, problemSummary }) {
-    const shortTopic = truncateSimple(problemSummary || guidance || "终裁攻坚", 80);
+  /** Stage 3: the final arbiter, fed with the panel digest when available. */
+  async function runFinalTier({ parent, packet, panelDigest, signal, contextMode, runId, guidance, writeScopes, problemSummary, attachments }) {
+    const extraAttachments = Array.isArray(attachments) ? attachments : [];
+    const shortTopic = truncateSimple(problemSummary || guidance || "终裁定稿", 80);
     const result = await runExpert({
       parent,
       expert: config.finalExpert,
       tier: "final",
       roleTag: "final",
-      stageLabel: "终裁攻坚",
+      stageLabel: "终裁定稿",
       readOnly: false,
       label: `${RUN_LABEL_PREFIX}·终裁·${config.finalExpert.label}`,
-      promptBlocks: [{ type: "text", text: finalArbiterPrompt(config, packet, panelDigest) }],
+      promptBlocks: [...extraAttachments, { type: "text", text: finalArbiterPrompt(config, packet, panelDigest) }],
       signal,
       contextMode,
       runId,
       writeScopes,
-      taskSubject: `[终裁接管] ${config.finalExpert.label}：${shortTopic}`,
-      taskDescription: `由终裁专家 ${config.finalExpert.label} 接管核心疑难卡点并下发后续工作部署指派单。`,
+      taskSubject: `[终裁定稿] ${config.finalExpert.label}：${shortTopic}`,
+      taskDescription: `由终裁专家 ${config.finalExpert.label} 完成最终把关并下发《裁决与后续工作部署指派单》。`,
     });
     return {
-      expertsUsed: [config.finalExpert],
+      expertsUsed: [result.expert || config.finalExpert],
       childIds: [result.childId],
       stopReasons: [`${result.expert.label}:${result.stopReason}`],
       finalText: result.text,
@@ -1866,6 +1974,7 @@ export function apply(ctx, rawConfig = {}) {
           if (!ev || typeof ev !== "object") return;
           if (ev.type === "step/start") {
             meta.liveSteps = (meta.liveSteps ?? 0) + 1;
+            if (meta.activeFollowup) meta.activeFollowup.liveSteps = meta.liveSteps;
             const budget = meta.maxSteps ?? 20;
             const nudgeAt = Math.max(3, Math.floor(budget * 0.6));
             if (!meta.nudged && meta.liveSteps >= nudgeAt) {
@@ -1889,9 +1998,12 @@ export function apply(ctx, rawConfig = {}) {
               }
             }
           } else if (ev.type === "tool/call") {
-            meta.currentTool = String(ev.data?.name ?? "");
+            const toolName = String(ev.data?.name ?? "");
+            if (meta.activeFollowup) meta.activeFollowup.currentTool = toolName;
+            else meta.currentTool = toolName;
           } else if (ev.type === "turn/end") {
-            meta.currentTool = "";
+            if (meta.activeFollowup) meta.activeFollowup.currentTool = "";
+            else meta.currentTool = "";
           }
         });
         cleanups.push(offEvent);
@@ -1972,7 +2084,7 @@ export function apply(ctx, rawConfig = {}) {
       const reason = meta.timeBudgetLocked
         ? `单次专家运行有效时长已达安全预算上限的 70%`
         : `已达到单次专家运行步数预算上限（${maxSteps} 步）`;
-      return `⚠️ ${reason}，为避免主会话长时间挂起或被硬中断丢失结论，系统已锁定后续工具调用。请立即基于目前已掌握的代码证据直接输出最终《专家团裁决与后续工作部署指派单》，将剩余编码与测试交回主力模型执行！`;
+      return `⚠️ ${reason}，为避免主会话长时间挂起或被硬中断丢失结论，系统已锁定后续工具调用。请立即基于目前已掌握的代码证据直接输出最终《裁决与后续工作部署指派单》，将剩余编码与测试交回主力模型执行！`;
     }
     return undefined;
   });
@@ -2017,7 +2129,7 @@ export function apply(ctx, rawConfig = {}) {
             /(专家团|专家|argon).{0,6}(会诊|接管|审核|看看|诊断|分析|处理|启动)/i.test(txt)
           ) {
             loadPersistedSettings(config);
-            return `⚡ [系统检测到用户通过 @ 或自然语言召唤专家]：用户已在最新消息中要求启动专家机制。请在本步立即调用 \`${TOOL_NAME}\` 工具（无需挑选模型或模式，系统会按「专家团 UI」配好的阵容走三阶段流程：① 独立取证 → ② 交叉互审${config.enableArbiter !== false ? " → ③ 终裁定稿" : ""}，并向用户弹出极简一键确认卡）！`;
+            return `⚡ [系统检测到用户通过 @ 或自然语言召唤专家]：用户已在最新消息中要求启动专家机制。请在本步立即调用 \`${TOOL_NAME}\` 工具（无需挑选模型或模式，系统会按「DSH 专家团」设置页配好的阵容走三阶段流程：① 独立取证 → ② 交叉互审${config.enableArbiter !== false ? " → ③ 终裁定稿" : ""}，并向用户弹出极简一键确认卡）！`;
           }
           break;
         }
@@ -2199,11 +2311,11 @@ export function apply(ctx, rawConfig = {}) {
       const userQuestions = ctx.get("userQuestions");
 
       if (config.requireApproval && userQuestions && rootAgent) {
-        const OPT_CONFIRM = "✅ 确认启动（按专家团 UI 预设执行） (Recommended)";
+        const OPT_CONFIRM = "✅ 确认启动（按 DSH 专家团当前阵容执行） (Recommended)";
         const OPT_REJECT = "❌ 暂不启动（让当前模型继续处理）";
 
-        const activePanelList = config.panelists
-          .slice(0, Math.max(1, config.maxPanelists))
+        const activePanelList = (config.panelists ?? [])
+          .filter((e) => e && e.provider && e.model)
           .map((e) => e.label)
           .join(" + ");
         const presetSummary = [
@@ -2228,12 +2340,12 @@ export function apply(ctx, rawConfig = {}) {
             questions: [
               {
                 id: "expert_confirm",
-                header: "⚡ 专家团启动确认",
+                header: "⚡ DSH 专家团启动确认",
                 question: questionText,
                 options: [
                   {
                     label: OPT_CONFIRM,
-                    description: `直接按你在「专家团 UI 页面」设定的模式与模型阵容执行（无需每次手动挑模型）。`,
+                    description: `直接按你在「DSH 专家团」设置页配好的阵容执行，全程带步数与有效工时收口保护。`,
                   },
                   {
                     label: OPT_REJECT,
@@ -2294,13 +2406,23 @@ export function apply(ctx, rawConfig = {}) {
 
       stats.calls += 1;
 
-      const activePanel = selectedPanelists ?? config.panelists.slice(0, config.maxPanelists);
+      const activePanel = (selectedPanelists ?? config.panelists ?? []).filter((e) => e && e.provider && e.model);
       const runId = beginRun(rootAgent.id, tier, activePanel, problemSummary);
+      const controller = new AbortController();
+      const onExecAbort = () => controller.abort(exec.signal?.reason);
+      if (exec.signal?.aborted) controller.abort(exec.signal.reason);
+      else exec.signal?.addEventListener?.("abort", onExecAbort, { once: true });
+      let controllers = manualControllers.get(rootAgent.id);
+      if (!controllers) {
+        controllers = new Set();
+        manualControllers.set(rootAgent.id, controllers);
+      }
+      controllers.add(controller);
       try {
         const outcome = await runReviewPipeline({
           parent: caller,
           packet,
-          signal: exec.signal,
+          signal: controller.signal,
           contextMode,
           runId,
           guidance: userGuidance,
@@ -2311,11 +2433,14 @@ export function apply(ctx, rawConfig = {}) {
         });
         if (enableArbiter) stats.finalRuns += 1;
         else stats.panelRuns += 1;
-        endRun(runId, "done", outcome.telemetryRecords);
+        endRun(runId, outcome.interrupted || controller.signal.aborted ? "interrupted" : "done", outcome.telemetryRecords);
         return formatDispatch({ tier, config, userGuidance, ...outcome });
       } catch (error) {
-        endRun(runId, "error");
+        endRun(runId, controller.signal.aborted ? "interrupted" : "error");
         throw error;
+      } finally {
+        controllers.delete(controller);
+        exec.signal?.removeEventListener?.("abort", onExecAbort);
       }
     },
   });
@@ -2327,6 +2452,8 @@ export function apply(ctx, rawConfig = {}) {
     const parsed = parseExpertCommand(invocation.rawInput);
 
     if (parsed.kind === "status") {
+      loadPersistedSettings(config);
+      const validPanelists = (config.panelists ?? []).filter((e) => e && e.provider && e.model);
       const stats = sessionStats.get(root.id) ?? { calls: 0, panelRuns: 0, finalRuns: 0, followups: 0 };
       const recent = [...runs.values()]
         .filter((run) => run.parentId === root.id)
@@ -2336,6 +2463,8 @@ export function apply(ctx, rawConfig = {}) {
         .filter((m) => m.rootId === root.id || m.parentId === root.id)
         .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
         .slice(0, 8);
+      const tierName = (t) => (t === "followup" ? "多轮追问" : t === "review_no_arbiter" ? "前两轮评审" : "三阶段评审");
+      const statusName = (s) => (s === "running" ? "进行中" : s === "error" ? "失败" : s === "interrupted" ? "已收尾" : "已完成");
       return {
         kind: "success",
         text: [
@@ -2346,13 +2475,13 @@ export function apply(ctx, rawConfig = {}) {
           `- 交叉互审由：${config.reviewer.label} 承担`,
           ``,
           `### 策略`,
-          `- ① 独立取证并行专家数：${config.maxPanelists} 位；② 交叉互审：固定开启；③ 终裁定稿：${config.enableArbiter !== false ? "开启" : "关闭"}`,
+          `- ① 独立取证并行专家数：${validPanelists.length} 位；② 交叉互审：固定开启；③ 终裁定稿：${config.enableArbiter !== false ? "开启" : "关闭"}`,
           `- 流程：① 独立取证 → ② 交叉互审${config.enableArbiter !== false ? ` → ③ 终裁定稿（${config.finalExpert.label}）` : "（终裁已关闭）"}`,
           `- 上下文模式：${config.defaultContextMode === "fork" ? "fork（继承完整历史）" : "digest（精简实时摘要）"}`,
           `- 模型主动申请审批门禁：${config.requireApproval ? "开启" : "关闭"}（超时 ${config.approvalTimeoutSeconds}s 自动取消）`,
           ``,
           `### 本会话统计与已驻留专家（支持多轮追问）`,
-          `- 申请/召集次数：${stats.calls}；专家团会诊：${stats.panelRuns}；终裁：${stats.finalRuns}；多轮追问：${stats.followups ?? 0}`,
+          `- 申请/召集次数：${stats.calls}；前两轮评审：${stats.panelRuns}；含终裁评审：${stats.finalRuns}；多轮追问：${stats.followups ?? 0}`,
           summonedExperts.length === 0
             ? `- 尚无已召集的专家子会话`
             : `- 本会话已召集的专家（可用 \`/${COMMAND_NAME} ask <代号> <问题>\` 或 \`send_message\` 追问）：\n${summonedExperts
@@ -2363,7 +2492,7 @@ export function apply(ctx, rawConfig = {}) {
                 .join("\n")}`,
           recent.length === 0
             ? ``
-            : `- 最近运行批次：\n${recent.map((run) => `  - #${run.runId} [${run.tier}] ${run.status} · ${run.experts.join("、")}`).join("\n")}`,
+            : `- 最近运行批次：\n${recent.map((run) => `  - #${run.runId} [${tierName(run.tier)}] ${statusName(run.status)} · ${run.experts.join("、")}`).join("\n")}`,
           ``,
           `### 命令`,
           `- /${COMMAND_NAME} <问题描述>                发起多轮评审（① 取证 → ② 互审${config.enableArbiter !== false ? " → ③ 终裁" : ""}）`,
@@ -2436,7 +2565,9 @@ export function apply(ctx, rawConfig = {}) {
         runId,
       })
         .then((outcome) => {
-          endRun(runId, "done", [outcome.telemetryRecord]);
+          const stopped = Boolean(outcome.interrupted || controller.signal.aborted);
+          endRun(runId, stopped ? "interrupted" : "done", [outcome.telemetryRecord]);
+          if (stopped && !String(outcome.text || "").trim()) return;
           const liveParent = ctx.get("agents")?.get(parent.id);
           if (!liveParent || liveParent !== parent) return;
           const text = formatDispatch({
@@ -2454,11 +2585,13 @@ export function apply(ctx, rawConfig = {}) {
           else liveParent.followup(message);
         })
         .catch((error) => {
-          endRun(runId, "error");
+          const stopped = Boolean(controller.signal.aborted || runs.get(runId)?.followupChild?.userStopped);
+          endRun(runId, stopped ? "interrupted" : "error");
+          if (stopped) return;
           const liveParent = ctx.get("agents")?.get(parent.id);
           if (!liveParent || liveParent !== parent) return;
           const message = createWakingUserMessage(
-            `[⚡ 专家团追问异常] 追问 #${runId} 未能完成：${error instanceof Error ? error.message : String(error)}。`,
+            `[DSH 专家团 · 追问异常] 追问 #${runId} 未能完成：${error instanceof Error ? error.message : String(error)}。`,
           );
           if (liveParent.status === "running") liveParent.steer(message);
           else liveParent.followup(message);
@@ -2480,27 +2613,27 @@ export function apply(ctx, rawConfig = {}) {
       return { kind: "error", text: setupHint };
     }
 
+    const enableArbiter = config.enableArbiter !== false;
+    const tier = enableArbiter ? "review" : "review_no_arbiter";
+    const experts = (config.panelists ?? []).filter((e) => e && e.provider && e.model);
     const contextMode = parsed.contextMode ?? config.defaultContextMode;
     const instruction =
       parsed.instruction ||
-      "请结合当前会话上下文与最近遇到的卡点进行会诊/接管，并输出《专家团裁决与后续工作部署指派单》。";
+      "请结合当前会话上下文与最近遇到的卡点进行多轮评审，并输出《裁决与后续工作部署指派单》。";
 
     const packet = buildProblemPacket({
       tier,
       category: "stuck_bug",
       problemSummary: instruction,
-      attemptedSteps: `（由用户通过 /${COMMAND_NAME} 手动召集，请参考下方主会话实时摘要与共享任务板了解此前进展）`,
+      attemptedSteps: `（由用户通过 /${COMMAND_NAME} 手动发起，请参考下方主会话实时摘要了解此前进展）`,
       relevantFiles: [],
-      expectedDeliverable: "完成会诊/接管，并输出结构化的《后续工作部署指派单》交由主力模型自动接力继续。",
+      expectedDeliverable: "完成多轮评审，并输出结构化的《裁决与后续工作部署指派单》交由主力模型自动接力继续。",
       userGuidance: instruction,
       sessionDigest: buildLiveSessionDigest(parent.session, config.maxDigestEvents),
       includeDigest: true,
     });
 
-    const promptBlocks = [
-      ...(Array.isArray(invocation.attachments) ? invocation.attachments : []),
-      { type: "text", text: packet },
-    ];
+    const attachments = Array.isArray(invocation.attachments) ? invocation.attachments : [];
 
     const stats = statsFor(root.id);
     stats.calls += 1;
@@ -2513,9 +2646,6 @@ export function apply(ctx, rawConfig = {}) {
     }
     controllers.add(controller);
 
-    const enableArbiter = config.enableArbiter !== false;
-    const tier = enableArbiter ? "review" : "review_no_arbiter";
-    const experts = config.panelists.slice(0, Math.max(1, config.maxPanelists));
     const runId = beginRun(root.id, tier, experts, instruction);
 
     const kickoff = (async () => {
@@ -2523,12 +2653,13 @@ export function apply(ctx, rawConfig = {}) {
         return await runReviewPipeline({
           parent,
           packet,
+          attachments,
           signal: controller.signal,
           contextMode,
           runId,
           guidance: instruction,
           problemSummary: instruction,
-          enableArbiter: config.enableArbiter !== false,
+          enableArbiter,
         });
       } finally {
         controllers.delete(controller);
@@ -2537,9 +2668,11 @@ export function apply(ctx, rawConfig = {}) {
 
     kickoff
       .then((outcome) => {
-        if (config.enableArbiter !== false) stats.finalRuns += 1;
+        if (enableArbiter) stats.finalRuns += 1;
         else stats.panelRuns += 1;
-        endRun(runId, "done", outcome.telemetryRecords);
+        const stopped = Boolean(outcome.interrupted || controller.signal.aborted);
+        endRun(runId, stopped ? "interrupted" : "done", outcome.telemetryRecords);
+        if (stopped && !String(outcome.finalText || "").trim()) return;
 
         const liveParent = ctx.get("agents")?.get(parent.id);
         if (!liveParent || liveParent !== parent) return;
@@ -2559,11 +2692,13 @@ export function apply(ctx, rawConfig = {}) {
         else liveParent.followup(message);
       })
       .catch((error) => {
-        endRun(runId, "error");
+        const stopped = Boolean(controller.signal.aborted);
+        endRun(runId, stopped ? "interrupted" : "error");
+        if (stopped) return;
         const liveParent = ctx.get("agents")?.get(parent.id);
         if (!liveParent || liveParent !== parent) return;
         const message = createWakingUserMessage(
-          `[⚡ 专家团运行异常] 召集 #${runId}（${tier}）未能完成：${error instanceof Error ? error.message : String(error)}。请主力模型继续处理当前任务。`,
+          `[⚡ DSH 专家团运行异常] 召集 #${runId}（${TIER_LABELS[tier] ?? tier}）未能完成：${error instanceof Error ? error.message : String(error)}。请主力模型继续处理当前任务。`,
         );
         if (liveParent.status === "running") liveParent.steer(message);
         else liveParent.followup(message);
@@ -2573,13 +2708,13 @@ export function apply(ctx, rawConfig = {}) {
     return {
       kind: "success",
       text: [
-        `⚡ 已召集专家团（运行编号 #${runId}，层级：${TIER_LABELS[tier] ?? tier}）`,
+        `⚡ 已发起 DSH 专家团评审（运行编号 #${runId}，流程：${TIER_LABELS[tier] ?? tier}）`,
         `- 参与专家：${expertNames}`,
         `- 上下文模式：${contextMode === "fork" ? "fork（继承完整历史）" : "digest（精简实时摘要）"}`,
-        `- 编队联动：已自动在「编队（Fleet）」注册队友身份与共享任务链，并在「通讯（Comms）」实时同步回报`,
+        `- 编队联动：已自动注册编队队友身份，支持随时追问`,
         ``,
-        `你可以在「编队」或「专家团」页签实时查看每位专家的推理、工具调用与通讯；全部结束后会自动下发《后续工作部署指派单》并唤醒主模型接力继续。`,
-        `流程：① 独立取证（${experts.map((e) => e.label).join(" + ")}）→ ② 交叉互审（${config.reviewer.label}）${config.enableArbiter !== false ? ` → ③ 终裁定稿（${config.finalExpert.label}）` : "（终裁已关闭）"}`,
+        `你可以在「DSH 专家团」页签实时查看每位专家的进度、预算与轨迹；全部结束后会自动下发《裁决与后续工作部署指派单》并唤醒主模型接力继续。`,
+        `流程：① 独立取证（${experts.map((e) => e.label).join(" + ")}）→ ② 交叉互审（${config.reviewer.label}）${enableArbiter ? ` → ③ 终裁定稿（${config.finalExpert.label}）` : "（终裁已关闭）"}`,
       ]
         .filter((line) => line !== "")
         .join("\n"),
