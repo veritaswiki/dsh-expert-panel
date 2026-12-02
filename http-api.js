@@ -1,171 +1,20 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
+import {
+  BUDGET,
+  LABEL_PREFIX,
+  applySettingsPatch,
+  computeStageState,
+  countFailovers,
+  extractFailoverEvents,
+  parseRunLabel,
+  stageIdOf,
+  stepNudgeAt,
+} from "./lib/contracts.js";
+import { dshRootDir, loadPersistedSettings, savePersistedSettings } from "./lib/config-store.js";
 
-const LABEL_PREFIX = "⚡专家团";
-
-function parseRunLabel(label) {
-  const rest = String(label ?? "").slice(LABEL_PREFIX.length);
-  const parts = rest.split("·").map((p) => p.trim()).filter(Boolean);
-  return { tier: parts[0] ?? "会诊", expert: parts.slice(1).join(" · ") || "未知专家" };
-}
-
-function dshRootDir() {
-  if (process.env.DSH_HOME) return process.env.DSH_HOME;
-  return path.join(os.homedir(), ".dsh");
-}
-
-function settingsFilePath() {
-  return path.join(dshRootDir(), "state", "expert-panel-settings.json");
-}
-
-function sanitizeExpert(raw, fallback) {
-  if (!raw || typeof raw !== "object") return fallback;
-  const provider = typeof raw.provider === "string" && raw.provider.trim() ? raw.provider.trim() : fallback?.provider;
-  const model = typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : fallback?.model;
-  if (!provider || !model) return fallback;
-  const label =
-    typeof raw.label === "string" && raw.label.trim()
-      ? raw.label.trim()
-      : fallback?.label || model.split("/").pop() || model;
-  const out = { label, provider, model };
-  if (typeof raw.reasoningEffort === "string" && raw.reasoningEffort.trim()) {
-    out.reasoningEffort = raw.reasoningEffort.trim();
-  }
-  return out;
-}
-
-/**
- * 显式清空（null / 空对象 / 三个字段都为空）与「字段未传」必须区分：
- * 前者表示「自动 / 不指定」，后者表示「保持原值」。旧实现把两者都当保持，
- * 于是设置页选择「留空」后刷新又会弹回原值。
- */
-function isClearingExpertPatch(raw) {
-  if (raw === null) return true;
-  if (typeof raw !== "object" || Array.isArray(raw)) return false;
-  const keys = Object.keys(raw);
-  if (keys.length === 0) return true;
-  const allowed = new Set(["label", "provider", "model", "reasoningEffort"]);
-  if (keys.some((key) => !allowed.has(key))) return false;
-  for (const key of keys) {
-    if (typeof raw[key] !== "string") return false;
-  }
-  const hasLabel = typeof raw.label === "string" && raw.label.trim().length > 0;
-  const hasProvider = typeof raw.provider === "string" && raw.provider.trim().length > 0;
-  const hasModel = typeof raw.model === "string" && raw.model.trim().length > 0;
-  return !hasLabel && !hasProvider && !hasModel;
-}
-
-export function loadPersistedSettings(config) {
-  const file = settingsFilePath();
-  if (!fs.existsSync(file)) return config;
-  try {
-    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
-    applySettingsPatch(config, saved);
-  } catch {
-    // ignore malformed state file
-  }
-  return config;
-}
-
-export function applySettingsPatch(config, patch) {
-  if (!patch || typeof patch !== "object") return config;
-  if (typeof patch.enableArbiter === "boolean") {
-    config.enableArbiter = patch.enableArbiter;
-  }
-  // 先落取证阵容：终裁 / 互审的「跟随第一位」需要读到最新的第一位。
-  if (Array.isArray(patch.panelists)) {
-    const cleaned = patch.panelists
-      .map((item, idx) => sanitizeExpert(item, { label: `专家 ${idx + 1}`, provider: "", model: "" }))
-      .filter((item) => item && item.provider && item.model);
-    if (cleaned.length > 0) config.panelists = cleaned;
-    else if (patch.panelists.length === 0) config.panelists = [];
-    config.maxPanelists = Math.max(1, Array.isArray(config.panelists) ? config.panelists.length : 1);
-  }
-  const firstPanelist = Array.isArray(config.panelists) ? config.panelists[0] : undefined;
-  // auto 是持久化语义，不是一次性的值复制：后续阵容变化仍要跟随新的第一位。
-  if (typeof patch.finalAuto === "boolean") config.finalAuto = patch.finalAuto;
-  if (typeof patch.reviewerAuto === "boolean") config.reviewerAuto = patch.reviewerAuto;
-  if (patch.finalExpert !== undefined) {
-    if (isClearingExpertPatch(patch.finalExpert)) {
-      config.finalAuto = true;
-    } else {
-      const next = sanitizeExpert(patch.finalExpert, config.finalExpert);
-      config.finalAuto = false;
-      if (next) config.finalExpert = next;
-    }
-  }
-  if (config.finalAuto) {
-    config.finalExpert = firstPanelist ?? { label: "终裁专家", provider: "", model: "" };
-  }
-  // 单专家 / 原地接管模式已移除，旧配置里的 soloExpert 直接忽略。
-  if (patch.workerModel !== undefined) {
-    config.workerModel = isClearingExpertPatch(patch.workerModel)
-      ? null
-      : sanitizeExpert(patch.workerModel, config.workerModel);
-  }
-  if (patch.reviewer !== undefined) {
-    if (isClearingExpertPatch(patch.reviewer)) {
-      config.reviewerAuto = true;
-    } else {
-      const next = sanitizeExpert(patch.reviewer, config.reviewer);
-      config.reviewerAuto = false;
-      if (next) config.reviewer = next;
-    }
-  }
-  if (config.reviewerAuto) {
-    const configuredFinal =
-      config.finalExpert?.provider && config.finalExpert?.model ? config.finalExpert : undefined;
-    config.reviewer = firstPanelist ?? configuredFinal ?? { label: "互审官", provider: "", model: "" };
-  }
-  // 交叉互审是多轮评审的固定第 ② 轮，不再可关闭。
-  if (typeof patch.requireApproval === "boolean") {
-    config.requireApproval = patch.requireApproval;
-  }
-  if (Number.isInteger(patch.maxStepsPerExpert) && patch.maxStepsPerExpert >= 4 && patch.maxStepsPerExpert <= 90) {
-    config.maxStepsPerExpert = patch.maxStepsPerExpert;
-  }
-  if (Number.isInteger(patch.expertTimeoutSeconds) && patch.expertTimeoutSeconds >= 60 && patch.expertTimeoutSeconds <= 3600) {
-    config.expertTimeoutSeconds = patch.expertTimeoutSeconds;
-  }
-  return config;
-}
-
-export function savePersistedSettings(config, patch) {
-  applySettingsPatch(config, patch);
-  const file = settingsFilePath();
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(
-      file,
-      JSON.stringify(
-        {
-          enableArbiter: config.enableArbiter !== false,
-          finalAuto: config.finalAuto === true,
-          finalExpert: config.finalAuto ? null : config.finalExpert ?? null,
-
-          workerModel: config.workerModel ?? null,
-          panelists: config.panelists,
-          reviewerAuto: config.reviewerAuto === true,
-          reviewer: config.reviewerAuto ? null : config.reviewer ?? null,
-
-          requireApproval: config.requireApproval,
-
-          maxStepsPerExpert: config.maxStepsPerExpert,
-          expertTimeoutSeconds: config.expertTimeoutSeconds,
-          updatedAt: Date.now(),
-        },
-        null,
-        2,
-      ),
-      "utf8",
-    );
-  } catch {
-    // ignore write error
-  }
-  return config;
-}
+export { applySettingsPatch, loadPersistedSettings, savePersistedSettings };
 
 const projFileCache = new Map();
 
@@ -176,15 +25,7 @@ const projFileCache = new Map();
 export function buildRunGroups(runs, expertChildren, config = {}) {
   if (!runs || typeof runs.values !== "function") return [];
   const metas = [...expertChildren.values()];
-  const maxStepsDefault = config.maxStepsPerExpert ?? 30;
-
-  const stageIdOf = (meta) => {
-    if (meta.roleTag === "review") return "review";
-    if (meta.roleTag === "final") return "arbiter";
-    if (meta.roleTag === "panel") return "draft";
-    if (meta.trigger === "followup") return "followup";
-    return "draft";
-  };
+  const maxStepsDefault = config.maxStepsPerExpert ?? BUDGET.DEFAULT_STEPS;
 
   const groups = [];
   for (const run of runs.values()) {
@@ -203,54 +44,12 @@ export function buildRunGroups(runs, expertChildren, config = {}) {
       (byStage[stage] ?? byStage.draft).push(meta);
     }
 
-    const failoverEventsOf = (meta) =>
-      Array.isArray(meta.failoverHistory) ? meta.failoverHistory : meta.failover ? [meta.failover] : [];
-    const concluded = (meta) => {
-      if (meta.status === "completed") return true;
-      if (["aborted", "max-tokens", "max-steps", "timeout"].includes(meta.status)) {
-        return meta.emptyConclusion !== true;
-      }
-      return false;
-    };
-    const stateOf = (list, optional = false) => {
-      if (list.length === 0) return optional ? "skipped" : "pending";
-      // A route that failed over is recovered only when the chain ends at a concluded expert.
-      const edges = new Map();
-      for (const meta of list) {
-        for (const event of failoverEventsOf(meta)) {
-          if (event?.from && event?.to) edges.set(event.from, event.to);
-        }
-      }
-      const concludedRoutes = new Set(list.filter(concluded).map((meta) => meta.expertRoute));
-      const recovered = (meta) => {
-        const sources = failoverEventsOf(meta).filter((event) => event?.role === "source" && event.from && event.to);
-        let route = sources.length > 0 ? sources[sources.length - 1].to : null;
-        const seen = new Set();
-        while (route && !seen.has(route)) {
-          seen.add(route);
-          if (concludedRoutes.has(route)) return true;
-          route = edges.get(route);
-        }
-        return false;
-      };
-      const relevant = list.filter((meta) => !recovered(meta));
-      if (relevant.length === 0) return "done";
-      if (relevant.some((meta) => meta.status === "running")) return "running";
-      const doneCount = relevant.filter(concluded).length;
-      if (doneCount === relevant.length) return "done";
-      const errorCount = relevant.filter((meta) => meta.status === "error").length;
-      if (doneCount > 0) return "degraded";
-      if (errorCount === relevant.length) return "failed";
-      if (relevant.some((meta) => meta.status === "interrupted")) return "interrupted";
-      return "degraded";
-    };
-
     const stage = (id, label, optional = false) => {
       const list = byStage[id] ?? [];
       return {
         id,
         label,
-        state: stateOf(list, optional),
+        state: computeStageState(list, optional),
         experts: list.map((meta) => {
           const steps = Number(meta.liveSteps) || Number(meta.lastTelemetry?.steps) || 0;
           const maxSteps = meta.maxSteps ?? maxStepsDefault;
@@ -265,7 +64,7 @@ export function buildRunGroups(runs, expertChildren, config = {}) {
             timeLocked: meta.timeBudgetLocked === true,
             stepLocked: steps >= maxSteps,
             failover: meta.failover ?? null,
-            failoverHistory: failoverEventsOf(meta),
+            failoverHistory: extractFailoverEvents(meta),
             emptyConclusion: meta.emptyConclusion === true,
             stageLabel: meta.stageLabel,
           };
@@ -286,12 +85,7 @@ export function buildRunGroups(runs, expertChildren, config = {}) {
     const nonSkippedStages = stages.filter((s) => s.state !== "skipped" && s.state !== "pending");
     const anyInterrupted =
       run.status === "interrupted" || nonSkippedStages.some((s) => s.state === "interrupted");
-    const failoverEvents = new Set();
-    for (const meta of children) {
-      for (const event of failoverEventsOf(meta)) {
-        if (event?.from && event?.to) failoverEvents.add(`${event.from}->${event.to}@${event.at || ""}`);
-      }
-    }
+
     groups.push({
       runId: run.runId,
       sessionId: run.parentId,
@@ -311,7 +105,7 @@ export function buildRunGroups(runs, expertChildren, config = {}) {
       experts: run.experts,
       childIds: run.childIds,
       stages,
-      failoverCount: failoverEvents.size,
+      failoverCount: countFailovers(children),
       timeLocked: children.some((m) => m.timeBudgetLocked === true),
       stepLocked: children.some((m) => {
         const steps = Number(m.liveSteps) || Number(m.lastTelemetry?.steps) || 0;
@@ -372,14 +166,14 @@ async function buildStateSnapshot(ctx, { config, expertChildren, runs }) {
   const byId = loadAllProjCaches();
   const liveAgents = ctx.get("agents");
   const runMap = new Map();
-  const timeoutMs = (config.expertTimeoutSeconds ?? 1800) * 1000;
+  const timeoutMs = (config.expertTimeoutSeconds ?? BUDGET.DEFAULT_TIMEOUT_S) * 1000;
 
   const budgetOf = (meta, steps) => {
-    const maxSteps = meta?.maxSteps ?? config.maxStepsPerExpert ?? 30;
+    const maxSteps = meta?.maxSteps ?? config.maxStepsPerExpert ?? BUDGET.DEFAULT_STEPS;
     const activeWorkMs = Number(meta?.activeWorkMs) || Number(meta?.lastTelemetry?.activeWorkMs) || 0;
     return {
       maxSteps,
-      nudgeAt: Math.max(3, Math.floor(maxSteps * 0.6)),
+      nudgeAt: stepNudgeAt(maxSteps),
       timeoutMs,
       activeWorkMs,
       timeLocked: meta?.timeBudgetLocked === true,

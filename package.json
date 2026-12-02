@@ -39,6 +39,7 @@
     "index.js",
     "http-api.js",
     "client.js",
+    "lib/*.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -79,7 +80,7 @@
     "@deepseek-ai/schemastery": ">=3.19.0-0"
   },
   "scripts": {
-    "test": "node --check index.js && node --check http-api.js && node --check client.js && node --test test/*.test.mjs",
+    "test": "node --check index.js && node --check http-api.js && node --check client.js && for f in lib/*.js; do node --check \"$f\" || exit 1; done && node --test test/*.test.mjs",
     "audit:paths": "! grep -rnE \"[/]Users[/]|[/]home[/][a-z]\" --include=\"*.js\" --include=\"*.md\" --include=\"*.json\" --include=\"*.yml\" . --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.github --exclude=package.json"
   }
 }

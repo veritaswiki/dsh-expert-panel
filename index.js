@@ -1,76 +1,28 @@
 import { randomUUID } from "node:crypto";
-import z from "@deepseek-ai/schemastery";
-import { loadPersistedSettings, registerExpertPanelHttp } from "./http-api.js";
+import { registerExpertPanelHttp } from "./http-api.js";
+import {
+  BUDGET,
+  LABEL_PREFIX as RUN_LABEL_PREFIX,
+  dedupeFailoverEvents,
+  extractFailoverEvents,
+  isNonEmptyString,
+  normalizeConfig,
+  rosterLines,
+  rosterSetupHint,
+  routeOf,
+  stepNudgeAt,
+} from "./lib/contracts.js";
+import { Config, loadPersistedSettings } from "./lib/config-store.js";
 
 export const name = "expert-panel";
 export const inject = ["tools", "subagents", "systemPrompt"];
-
-/**
- * Declaring `Config` is what gives this bundle a real settings page: DSH
- * projects this schema into a settings form and validates the row's `config`
- * at activation. Every tunable lives here so the whole plugin is configurable
- * from the UI without hand-editing YAML.
- *
- * Each call builds a fresh object schema: schemastery schemas are mutable, so
- * sharing one instance between `.required()`, an array item, and an optional
- * field would leak the required-ness across all three.
- */
-const expertEntry = () =>
-  z.object({
-    label: z.string().description("显示名称（面板与审批卡片里用这个名字）"),
-    provider: z.string().required().description("provider id（宿主里已注册的 provider；用 /expert routes 查看）"),
-    model: z.string().required().description("模型 id（/expert routes 里 provider/model 的后半段）"),
-    reasoningEffort: z.string().description("推理档位；留空则用该路由默认档（该路由不支持时会拒绝显式档位）"),
-  });
-
-/**
- * An all-optional entry for fields a user may legitimately leave out.
- * schemastery descends into an absent object and still demands its required
- * inner keys, so an optional field must not reuse the strict shape above —
- * otherwise omitting it rejects the whole config and the plugin fails to load.
- */
-const optionalExpertEntry = () =>
-  z.object({
-    label: z.string().description("显示名称；留空则取专家库第一位"),
-    provider: z.string().description("provider id；留空表示该位专家未配置"),
-    model: z.string().description("模型 id；留空表示该位专家未配置"),
-    reasoningEffort: z.string().description("推理档位；留空则用该路由默认档"),
-  });
-
-export const Config = z.object({
-  finalExpert: optionalExpertEntry().description(
-    "终裁专家：最贵，只在专家团收敛不了时出场；留空则自动由第一位取证专家承担",
-  ),
-  panelists: z.array(expertEntry()).default([]).description("① 独立取证专家：≥1 位并行只读诊断，各自产出独立报告"),
-  reviewer: optionalExpertEntry().description("② 互审官：逐条挑刺、裁决分歧、收敛方案；留空则取第一位取证专家"),
-  enableArbiter: z.boolean().default(true).description("③ 是否启用终裁定稿（关闭则只跑前两轮）"),
-  workerModel: optionalExpertEntry().description("指派单回交目标（日常主力模型）；留空则不指定"),
-
-  requireApproval: z.boolean().default(true).description("主力模型主动申请时是否弹审批卡片"),
-  maxStepsPerExpert: z
-    .number()
-    .step(1)
-    .min(4)
-    .max(90)
-    .default(30)
-    .description("单次专家运行最大步数预算；到限后强制收尾交回主模型，防卡死"),
-  expertTimeoutSeconds: z
-    .number()
-    .step(1)
-    .min(60)
-    .max(3600)
-    .default(1800)
-    .description("单次专家运行有效工作时长上限（秒，不含工具执行等待）；超时自动收尾并提取阶段性结论"),
-});
+export { Config };
 
 const TOOL_NAME = "consult_expert_panel";
 const COMMAND_NAME = "expert";
 const LEGACY_COMMAND_NAME = "argon";
 const SECTION_NAME = `tool:${TOOL_NAME}`;
 const SECTION_ORDER = 2850; // right after TOOL_SUBAGENT (2800)
-
-/** Prefix the client panel filters subagent catalog rows by. Keep in sync with client.js. */
-const RUN_LABEL_PREFIX = "⚡专家团";
 
 const CATEGORY_LABELS = {
   stuck_bug: "疑难杂症 / 连续修复失败根因定位",
@@ -80,13 +32,6 @@ const CATEGORY_LABELS = {
   red_team_review: "重大变更落地前红队挑刺终审",
   followup: "针对前序专家诊断的多轮追问与复核",
 };
-
-/** 唯一流程：多轮评审。三个固定阶段，不再有「单专家 / 原地接管」等旁路模式。 */
-const REVIEW_STAGES = [
-  { id: "draft", index: 1, label: "独立取证", desc: "多位专家并行只读诊断，各自产出独立报告" },
-  { id: "review", index: 2, label: "交叉互审", desc: "互审官逐条挑刺、裁决分歧、收敛方案" },
-  { id: "arbiter", index: 3, label: "终裁定稿", desc: "终裁专家最终把关并下发《裁决与后续工作部署指派单》" },
-];
 
 const TIER_LABELS = {
   review: "多轮评审（① 独立取证 → ② 交叉互审 → ③ 终裁定稿）",
@@ -105,79 +50,6 @@ const DELEGATION_DENY_CANDIDATES = [
 ];
 
 const WRITE_DENY_CANDIDATES = ["write", "edit", "create_worktree"];
-
-function isNonEmptyString(value) {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function normalizeExpert(raw, fallbackLabel) {
-  if (typeof raw !== "object" || raw === null) return undefined;
-  if (!isNonEmptyString(raw.provider) || !isNonEmptyString(raw.model)) return undefined;
-  return {
-    label: isNonEmptyString(raw.label) ? raw.label.trim() : fallbackLabel,
-    provider: raw.provider.trim(),
-    model: raw.model.trim(),
-    ...(isNonEmptyString(raw.reasoningEffort) ? { reasoningEffort: raw.reasoningEffort.trim() } : {}),
-  };
-}
-
-/** 未配置时的占位专家：provider / model 留空，routeOf() 与提示文案据此识别「未配置」。 */
-function unconfiguredExpert(label) {
-  return { label, provider: "", model: "" };
-}
-
-function normalizeConfig(raw = {}) {
-  const cfg = typeof raw === "object" && raw !== null ? raw : {};
-
-  // 仓库不预置任何 provider / model：默认阵容为空，未配置时由 rosterSetupHint() 引导去设置页。
-  const configuredFinal = normalizeExpert(cfg.finalExpert, "终裁专家");
-  const configuredPanelists = Array.isArray(cfg.panelists)
-    ? cfg.panelists
-        .map((entry, index) => normalizeExpert(entry, `专家 ${index + 1}`))
-        .filter((entry) => entry !== undefined)
-    : [];
-
-  // 取证为空时退回终裁专家，终裁为空时退回第一位取证专家；两者都空 = 完全未配置。
-  const panelists = configuredPanelists.length > 0 ? configuredPanelists : configuredFinal ? [configuredFinal] : [];
-  // 「跟随第一位」不是一次性的复制：持久化 auto 标记，阵容变化时运行时再解析。
-  const finalAuto = cfg.finalAuto === true || !configuredFinal;
-  const reviewerAuto = cfg.reviewerAuto === true || !normalizeExpert(cfg.reviewer, undefined);
-  const firstPanelist = panelists[0];
-  const finalExpert = finalAuto
-    ? firstPanelist ?? configuredFinal ?? unconfiguredExpert("终裁专家")
-    : configuredFinal ?? firstPanelist ?? unconfiguredExpert("终裁专家");
-  const reviewer = reviewerAuto
-    ? firstPanelist ?? finalExpert
-    : normalizeExpert(cfg.reviewer, undefined) ?? firstPanelist ?? finalExpert;
-
-  return {
-    finalExpert,
-    finalAuto,
-    reviewerAuto,
-    // 日常主力模型可以真的没有：留 undefined，界面与指派单按「未配置」渲染
-    workerModel: normalizeExpert(cfg.workerModel, "日常主力"),
-    panelists: panelists.length > 0 ? panelists : [finalExpert],
-    reviewer,
-    // 并行取证数 = 已启用专家数（单一事实源），不再单列配置项
-    maxPanelists: panelists.length > 0 ? panelists.length : 1,
-    // 多轮评审是唯一流程：交叉互审恒开启，不再有单专家 / 原地接管等旁路模式。
-    crossReview: true,
-    enableArbiter: cfg.enableArbiter !== false,
-    // 上下文模式固定为 digest；fork 只保留给显式 --fork 与追问场景
-    defaultContextMode: "digest",
-    requireApproval: cfg.requireApproval !== false,
-    approvalTimeoutSeconds: 240,
-    maxDigestEvents: 16,
-    maxStepsPerExpert:
-      Number.isInteger(cfg.maxStepsPerExpert) && cfg.maxStepsPerExpert >= 4 && cfg.maxStepsPerExpert <= 90
-        ? cfg.maxStepsPerExpert
-        : 30,
-    expertTimeoutSeconds:
-      Number.isInteger(cfg.expertTimeoutSeconds) && cfg.expertTimeoutSeconds >= 60 && cfg.expertTimeoutSeconds <= 3600
-        ? cfg.expertTimeoutSeconds
-        : 1800,
-  };
-}
 
 function deepFreeze(value) {
   if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value;
@@ -344,103 +216,6 @@ async function askWithTimeout(userQuestions, request, timeoutMs) {
     clearTimeout(timer);
     outer?.removeEventListener("abort", onOuterAbort);
   }
-}
-
-function routeOf(expert) {
-  if (!expert || !expert.provider || !expert.model) return "（未配置）";
-  return `${expert.provider}/${expert.model}`;
-}
-
-/** 两条路由是否完全相同（同 provider 且同 model）；灾备判断用，不依赖任何具体字面量。 */
-function sameRoute(a, b) {
-  return Boolean(a && b && a.provider && a.model) && a.provider === b.provider && a.model === b.model;
-}
-
-/**
- * 阵容是否可用：至少一位带 provider + model 的取证专家。
- * 可用时返回 null，否则返回一段可直接展示给用户的引导文案。
- */
-function rosterSetupHint(config) {
-  const ready = (config.panelists ?? []).filter((expert) => expert && expert.provider && expert.model);
-  if (ready.length > 0) return null;
-  return (
-    `DSH 专家团还没有配置阵容：请打开「设置 → DSH 专家团 → 设置」，用宿主模型选择器至少选一位取证专家` +
-    `（目录与「新会话窗口」选模型同源）；只想先看有哪些路由也可以执行 \`/${COMMAND_NAME} routes\`。仓库不预置任何默认模型。`
-  );
-}
-
-function rosterLines(config) {
-  const lines = config.panelists.map(
-    (expert, index) =>
-      `${index + 1}. ${expert.label} — \`${routeOf(expert)}\`` +
-      (expert.reasoningEffort ? ` (effort: ${expert.reasoningEffort})` : ""),
-  );
-  lines.push(
-    `★ 终裁：${config.finalExpert.label} — \`${routeOf(config.finalExpert)}\`` +
-      (config.finalExpert.reasoningEffort ? ` (effort: ${config.finalExpert.reasoningEffort})` : ""),
-  );
-  return lines;
-}
-
-/**
- * The live DSH model catalog across all registered providers, as selectable experts.
- * Catalog routes carry no reasoningEffort on purpose: a route that declares no
- * `reasoningEfforts` rejects an explicit effort in `llm.resolveCallConfig`, so
- * the adapter default (its highest tier) applies instead.
- */
-async function listCatalogExperts(ctx, preferredProvider) {
-  const llm = ctx.get("llm");
-  if (!llm) return [];
-  try {
-    const providers = llm.listProviders();
-    const candidateProviders = preferredProvider
-      ? providers.filter((p) => p.id === preferredProvider)
-      : providers;
-    const targetProviders = candidateProviders.length > 0 ? candidateProviders : providers;
-    const results = [];
-    for (const provider of targetProviders) {
-      try {
-        const models = await llm.listModels(provider.id);
-        for (const model of Array.isArray(models) ? models : []) {
-          if (model && typeof model.id === "string" && model.id.length > 0) {
-            results.push({
-              label: typeof model.name === "string" && model.name.trim().length > 0 ? model.name.trim() : model.id,
-              provider: provider.id,
-              model: model.id,
-            });
-          }
-        }
-      } catch {
-        // Individual provider listing failures must not break the overall catalog
-      }
-    }
-    return results;
-  } catch {
-    return [];
-  }
-}
-
-/** Roster first, then the live catalog, so any DSH-added model can be summoned. */
-function findExpertIn(config, catalog, spec) {
-  if (spec === undefined || spec === null) return undefined;
-  const needle = String(spec).trim();
-  if (!needle) return undefined;
-  const all = [...config.panelists, config.finalExpert, ...(Array.isArray(catalog) ? catalog : [])];
-  if (/^\d+$/.test(needle)) {
-    const index = Number.parseInt(needle, 10);
-    return index >= 1 && index <= all.length ? all[index - 1] : undefined;
-  }
-  const lower = needle.toLowerCase();
-  return (
-    all.find((expert) => expert.model.toLowerCase() === lower) ??
-    all.find((expert) => routeOf(expert).toLowerCase() === lower) ??
-    all.find((expert) => expert.label.toLowerCase() === lower) ??
-    all.find((expert) => expert.model.toLowerCase().includes(lower) || expert.label.toLowerCase().includes(lower))
-  );
-}
-
-function findExpert(config, spec) {
-  return findExpertIn(config, [], spec);
 }
 
 /** Rebuild the expert identity recorded on a child, including catalog models absent from the roster. */
