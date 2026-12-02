@@ -27,6 +27,12 @@ jobs:
           node --check index.js
           node --check http-api.js
           node --check client.js
+          for f in lib/*.js src/client/*.js scripts/*.mjs; do
+            node --check "$f"
+          done
+
+      - name: Architecture & bundle freshness gate
+        run: npm run check:arch
 
       - name: Unit tests
         run: node --test test/*.test.mjs

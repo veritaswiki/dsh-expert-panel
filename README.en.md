@@ -134,10 +134,13 @@ Open Settings → DSH Expert Panel → Settings and pick at least one evidence e
 
 ```bash
 npm install
-npm test              # syntax + 38 pipeline/HTTP/settings/run-group tests
+npm run build:client  # regenerate client.js after editing lib/contracts.js or src/client/* (zero deps)
+npm test              # syntax + architecture gate (arch-check) + 66 contract/engine/store/HTTP/client tests
 npm run audit:paths   # local absolute-path gate
-node scripts/sanitize-check.mjs
+npm run check:sanitize
 ```
+
+The codebase follows a strict acyclic layered architecture (`lib/contracts.js` pure isomorphic domain contracts → `lib/config-store.js` & `lib/session-analytics.js` → `lib/prompts.js` & `lib/run-store.js` → `lib/expert-engine.js` → `http-api.js` / `index.js`; web UI modules live in `src/client/*` + `src/client/panel.css` and assemble deterministically into `client.js` via `scripts/build-client.mjs`), enforced automatically by `scripts/arch-check.mjs` in `npm test` and CI.
 
 The UI is verified with Playwright + Chromium mounting the real `client.js` against mocked host endpoints: empty roster, empty catalog, auto-save retry and poll isolation, live budget locks and failover, two-step stop confirmation, completed/degraded/failed/interrupted cards, multi-card follow-up focus, disconnect recovery, keyboard navigation, dark/light WCAG AA contrast checks, 390px mobile, reduced motion, and 57-card FPS/CLS stress benchmarks.
 

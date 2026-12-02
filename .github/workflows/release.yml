@@ -34,14 +34,11 @@ jobs:
             exit 1
           fi
 
-      - name: Syntax check
-        run: |
-          node --check index.js
-          node --check http-api.js
-          node --check client.js
+      - name: Syntax, architecture & unit tests
+        run: npm test
 
-      - name: Unit tests
-        run: node --test test/*.test.mjs
+      - name: Sanitization gate (must be 0 hits)
+        run: npm run check:sanitize
 
       - name: Publish to npm
         # npm must trust veritaswiki/dsh-expert-panel, release.yml, allowing npm publish.

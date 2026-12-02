@@ -6,11 +6,11 @@ These are enforced in code, not by prompt instructions. A report that one of the
 
 | # | Invariant | Where |
 |---|---|---|
-| 1 | **Evidence and cross-review stages are physically read-only.** `write`, `edit` and shell-mutation tools are denied on the child agent. | `index.js` — `WRITE_DENY_CANDIDATES` + `ctx.tools.guard` |
-| 2 | **No delegation from a read-only stage.** A reviewer cannot spawn further subagents to do writes on its behalf. | `index.js` — `DELEGATION_DENY_CANDIDATES` |
-| 3 | **Budget guards are always on.** Step budget, active-work-time budget, and the child tool guard cannot be disabled by the expert itself. | `index.js` — `maxStepsPerExpert`, `expertTimeoutSeconds`, guard |
-| 4 | **No cross-session writes.** The plugin only ever writes into the session that summoned it. | `index.js` — `createWakingUserMessage` targets the caller |
-| 5 | **Loopback-only HTTP.** The management API is registered on the local web server and rejects non-local callers via the `x-expert-panel-request` header convention. | `http-api.js` |
+| 1 | **Evidence and cross-review stages deny file-mutation tools.** `write`, `edit`, and `create_worktree` are physically denied on the child agent at both tool-restriction and monotonic guard layers (read-only inspection tools remain available for code verification). | `lib/prompts.js` (`WRITE_DENY_CANDIDATES`) + `lib/expert-engine.js` (`agent.ctx.tools.restrict` + `ctx.tools.guard`) |
+| 2 | **No delegation from a read-only stage.** A reviewer cannot spawn further subagents to do writes on its behalf. | `lib/prompts.js` (`DELEGATION_DENY_CANDIDATES`) + `lib/expert-engine.js` |
+| 3 | **Budget guards are always on.** Step budget, active-work-time budget, initial-stall watchdog, and the child tool guard cannot be disabled by the expert itself. | `lib/contracts.js` (`BUDGET`) + `lib/expert-engine.js` |
+| 4 | **No cross-session writes.** The plugin only ever writes into the session that summoned it. | `index.js` (`deliverToParent`) + `lib/prompts.js` (`createWakingUserMessage`) |
+| 5 | **Trust-fenced local HTTP API.** Every `/expert-panel/api/*` request passes DSH's `connection.requestRejection` (401/403) check before URL, method, body, or host state access; request bodies are capped at 64 KB with strict JSON parsing (`400`/`413`), and `childId` lookups are validated against path traversal. | `http-api.js` + `lib/contracts.js` (`isValidChildId`) + `lib/session-analytics.js` |
 
 ## Scope
 

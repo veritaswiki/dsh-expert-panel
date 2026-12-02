@@ -80,7 +80,11 @@
     "@deepseek-ai/schemastery": ">=3.19.0-0"
   },
   "scripts": {
-    "test": "node --check index.js && node --check http-api.js && node --check client.js && for f in lib/*.js; do node --check \"$f\" || exit 1; done && node --test test/*.test.mjs",
+    "build:client": "node scripts/build-client.mjs",
+    "check:client": "node scripts/build-client.mjs --check",
+    "check:arch": "node scripts/arch-check.mjs",
+    "check:sanitize": "node scripts/sanitize-check.mjs",
+    "test": "node --check index.js && node --check http-api.js && node --check client.js && for f in lib/*.js src/client/*.js scripts/*.mjs; do node --check \"$f\" || exit 1; done && node scripts/arch-check.mjs && node --test test/*.test.mjs",
     "audit:paths": "! grep -rnE \"[/]Users[/]|[/]home[/][a-z]\" --include=\"*.js\" --include=\"*.md\" --include=\"*.json\" --include=\"*.yml\" . --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.github --exclude=package.json"
   }
 }
