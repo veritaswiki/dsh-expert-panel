@@ -21,6 +21,7 @@ const CSS_FILE = path.join(ROOT, "src", "client", "panel.css");
 
 export const CLIENT_SOURCES = [
   "lib/contracts.js",
+  "src/client/i18n.js",
   "src/client/host.js",
   "src/client/ui-kit.js",
   "src/client/settings-view.js",
@@ -340,7 +341,7 @@ export function assembleClientBundleFromSources(sourceEntries, cssText) {
     "",
     chunks.join("\n\n"),
     "",
-    "    return { inject: ['slots', 'sessions', 'uiWorkspace'], apply };",
+    "    return { inject: ['slots', 'sessions', 'uiWorkspace', 'locale'], apply };",
     "  },",
     "});",
     "",

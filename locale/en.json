@@ -2,7 +2,7 @@
   "name": "dsh-expert-panel",
   "meta": {
     "title": "DSH Expert Panel",
-    "description": "When the main model gets stuck, run one adversarial cross-model review under a hard budget-and-wrap-up contract, and compress the blind spots into a dispatch the main model can execute directly. Fixed pipeline: ① parallel evidence (experts, read-only) → ② cross-review (challenge, overturn, converge) → ③ arbiter verdict (issues the verdict and work dispatch). The wrap-up contract guarantees a conclusion every time: nudge at 60% of the step budget, tool lock at 70% of active work time, one automatic wrap-up round when aborted without prose, and a reasoning fallback flagged as an empty conclusion. Route failover is visible in the panel."
+    "description": "When the main model gets stuck, run one adversarial cross-model review under a hard budget-and-wrap-up contract and compress the blind spots into an executable dispatch. Fixed pipeline: ① parallel evidence (experts, read-only) → ② cross-review (challenge, overturn, converge) → ③ arbiter verdict (issues the verdict and work dispatch). Every expert, reviewer, arbiter, and daily-main model comes from DSH's own model picker; the plugin presets no routes and accepts no hand-typed models. The wrap-up contract guarantees a conclusion every time: nudge at 60% of the step budget, tool lock at 70% of active work time, one automatic wrap-up round when aborted without prose, and a reasoning fallback flagged as an empty conclusion. Route failover is visible in the panel."
   },
   "tab": {
     "title": "DSH Expert Panel"

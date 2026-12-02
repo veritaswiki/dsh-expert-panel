@@ -1,4 +1,5 @@
 import { React } from './react-shim.js';
+import { translate } from './i18n.js';
 import {
   BUDGET,
   LABEL_PREFIX,
@@ -196,7 +197,7 @@ export async function callHostApi(path, method = 'GET', body, timeoutMs = 12000)
     }
     return data;
   } catch (error) {
-    if (error?.name === 'AbortError') throw new Error('请求超时，请稍后重试');
+    if (error?.name === 'AbortError') throw new Error(translate('请求超时，请稍后重试'));
     throw error;
   } finally {
     clearTimeout(timer);

@@ -45,7 +45,36 @@ function makeContext(agentOutputText = "### 结论\n根因已定位。") {
     get(k) {
       if (k === "agentTeams") return agentTeams;
       if (k === "agents") return { roots: () => [rootAgent], get: (id) => (id === "root" ? rootAgent : undefined) };
-      if (k === "llm") return { listProviders: () => [{ id: "fake", name: "Fake" }], listModels: async () => [], resolveCallConfig: async () => ({}) };
+      if (k === "llm") {
+        const models = [
+          "fake/arbiter",
+          "fake/worker",
+          "fake/only",
+          "fake/a",
+          "fake/b",
+          "fake/c",
+          "fake/alpha",
+          "fake/beta",
+          "fake/broken",
+          "fake/healthy",
+          "fake/reviewer",
+        ];
+        return {
+          listProviders: () => [{ id: "fake", name: "Fake" }],
+          listModels: async (provider) =>
+            provider === "fake" ? models.map((id) => ({ id, name: id })) : [],
+          resolveModelInfo: async () => ({
+            reasoning: {
+              efforts: [
+                { id: "low", name: "Low" },
+                { id: "high", name: "High" },
+              ],
+              defaultEffort: "high",
+            },
+          }),
+          resolveCallConfig: async () => ({}),
+        };
+      }
       return undefined;
     },
     on(name, fn) {
@@ -191,6 +220,38 @@ test("unconfigured roster: tool refuses with a setup hint and spawns nothing", a
   assert.equal(created.length, 0, "no expert was spawned");
 });
 
+test("configured route outside the DSH model catalog is rejected before spawning", async () => {
+  const { ctx, state, created, rootAgent } = makeContext();
+  applyPlugin(
+    ctx,
+    Config({ panelists: [{ label: "Ghost", provider: "fake", model: "fake/ghost" }], requireApproval: false }),
+  );
+  await assert.rejects(
+    state.tool.execute(
+      { category: "architecture", problem_summary: "deep coupling", attempted_steps: "tried twice" },
+      { agent: rootAgent, signal: new AbortController().signal },
+    ),
+    /不在 DSH 模型选择目录中/,
+  );
+  assert.equal(created.length, 0, "no expert was spawned for an unlisted route");
+});
+
+test("/expert routes lists only the DSH model catalog and never invites hand-typed routes", async () => {
+  const { ctx, state, rootAgent } = makeContext();
+  applyPlugin(ctx, Config(baseConfig));
+  const out = await state.commands[0].handler({
+    agent: rootAgent,
+    rawInput: "routes",
+    attachments: [],
+  });
+  assert.equal(out.kind, "success");
+  assert.match(out.text, /DSH 模型选择目录/);
+  assert.match(out.text, /fake\/fake\/arbiter/);
+  assert.match(out.text, /推理档位：low \/ high/);
+  assert.match(out.text, /不支持手填未列出的路由/);
+  assert.doesNotMatch(out.text, /适配器也可能接受未列出的模型/);
+});
+
 test("unconfigured roster: /expert returns an error card instead of crashing", async () => {
   const { ctx, state, created, rootAgent } = makeContext();
   applyPlugin(ctx, Config({}));
@@ -279,6 +340,10 @@ test("package.json declares the host model-selection client package", () => {
   assert.ok(
     pkg.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-model-selection"),
     "client bundle must wait for the host model-selection UI",
+  );
+  assert.ok(
+    pkg.dsh.client.inject.includes("@deepseek-ai/dsh-client-locale"),
+    "client bundle must wait for the host locale UI",
   );
 });
 

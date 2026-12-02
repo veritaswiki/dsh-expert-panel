@@ -1,4 +1,5 @@
 import { React, h } from './react-shim.js';
+import { useT } from './i18n.js';
 
 export const memoize = typeof React.memo === 'function' ? React.memo : (fn) => fn;
 
@@ -34,14 +35,21 @@ export function formatClock(ts) {
   }
 }
 
-export function formatRelative(ts) {
+function template(t, key, params) {
+  if (typeof t === 'function') return t(key, params);
+  return String(key).replace(/\{(\w+)\}/g, (match, name) =>
+    params && Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+  );
+}
+
+export function formatRelative(ts, t) {
   if (!Number.isFinite(ts) || ts <= 0) return '';
   const diff = Date.now() - ts;
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 60_000) return template(t, '刚刚');
+  if (diff < 3_600_000) return template(t, '{count} 分钟前', { count: Math.floor(diff / 60_000) });
   const date = new Date(ts);
   const today = new Date();
-  if (date.toDateString() === today.toDateString()) return `今天 ${formatClock(ts)}`;
+  if (date.toDateString() === today.toDateString()) return template(t, '今天 {time}', { time: formatClock(ts) });
   return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${formatClock(ts)}`;
 }
 
@@ -51,9 +59,9 @@ export function shortCwd(cwd) {
   return parts.slice(-2).join('/');
 }
 
-export function shortRoute(route) {
+export function shortRoute(route, t) {
   const text = String(route || '');
-  if (!text) return '未配置';
+  if (!text) return template(t, '未配置');
   const parts = text.split('/');
   return parts.length > 1 ? parts.slice(-2).join('/') : text;
 }
@@ -380,7 +388,10 @@ export function Button({
   );
 }
 
-export function CopyButton({ text, label = '复制', copiedLabel = '已复制', variant = 'ghost', size = 'sm', toast, toastMessage, className, title }) {
+export function CopyButton({ text, label, copiedLabel, variant = 'ghost', size = 'sm', toast, toastMessage, className, title }) {
+  const t = useT();
+  const resolvedLabel = label || t('复制');
+  const resolvedCopiedLabel = copiedLabel || t('已复制');
   const [copied, setCopied] = React.useState(false);
   const timerRef = React.useRef(0);
   const mountedRef = React.useRef(true);
@@ -404,7 +415,7 @@ export function CopyButton({ text, label = '复制', copiedLabel = '已复制', 
       }, 1600);
       if (toastMessage && toast) toast.show(toastMessage, 'ok');
     } else if (toast) {
-      toast.show('复制失败，请手动选择文本', 'warn');
+      toast.show(t('复制失败，请手动选择文本'), 'warn');
     }
   };
 
@@ -414,15 +425,15 @@ export function CopyButton({ text, label = '复制', copiedLabel = '已复制', 
     size,
     className: ['ep-copy-btn', copied ? 'ep-copy-btn-ok' : '', className].filter(Boolean).join(' '),
     onClick,
-    title: title || (copied ? copiedLabel : label),
-    ariaLabel: copied ? copiedLabel : label,
+    title: title || (copied ? resolvedCopiedLabel : resolvedLabel),
+    ariaLabel: copied ? resolvedCopiedLabel : resolvedLabel,
     iconNode: h(
       'span',
       { className: `ep-morph-icon${copied ? ' ep-morph-icon-done' : ''}`, style: { width: iconSize, height: iconSize }, 'aria-hidden': true },
       h(Icon, { name: 'copy', size: iconSize, className: 'ep-morph-a' }),
       h(Icon, { name: 'check', size: iconSize, className: 'ep-morph-b' }),
     ),
-    children: copied ? copiedLabel : label,
+    children: copied ? resolvedCopiedLabel : resolvedLabel,
   });
 }
 
@@ -701,7 +712,9 @@ export function StatusDot({ status }) {
   return h('span', { className: `ep-status-dot ep-status-${status || 'completed'}`, 'aria-hidden': true });
 }
 
-export function ConfirmButton({ label, confirmLabel = '确认收尾', onConfirm, busy, icon = 'stop', size = 'sm', title }) {
+export function ConfirmButton({ label, confirmLabel, onConfirm, busy, icon = 'stop', size = 'sm', title }) {
+  const t = useT();
+  const resolvedConfirmLabel = confirmLabel || t('确认收尾');
   const [armed, setArmed] = React.useState(false);
   const timerRef = React.useRef(0);
   const wrapRef = React.useRef(null);
@@ -760,14 +773,14 @@ export function ConfirmButton({ label, confirmLabel = '确认收尾', onConfirm,
       loading: busy,
       onClick: () => setArmed(true),
       title,
-      children: busy ? '收尾中…' : label,
+      children: busy ? t('收尾中…') : label,
     });
   }
 
   return h(
     'span',
-    { ref: wrapRef, className: 'ep-confirm-wrap', role: 'group', 'aria-label': confirmLabel },
-    h('span', { className: 'ep-confirm-copy' }, confirmLabel),
+    { ref: wrapRef, className: 'ep-confirm-wrap', role: 'group', 'aria-label': resolvedConfirmLabel },
+    h('span', { className: 'ep-confirm-copy' }, resolvedConfirmLabel),
     h(Button, {
       variant: 'danger-solid',
       size: 'sm',
@@ -777,45 +790,47 @@ export function ConfirmButton({ label, confirmLabel = '确认收尾', onConfirm,
         disarm(false);
         onConfirm();
       },
-      children: '确认',
+      children: t('确认'),
     }),
     h(Button, {
       buttonRef: cancelRef,
       variant: 'ghost',
       size: 'sm',
       onClick: () => disarm(true),
-      children: '取消',
+      children: t('取消'),
     }),
     h('span', { className: 'ep-confirm-timer', 'aria-hidden': true }),
   );
 }
 
 export function SaveStatusPill({ state, onRetry }) {
+  const t = useT();
   const status = state?.status || 'idle';
   if (status === 'idle') {
-    return h('span', { key: 'idle', className: 'ep-save-pill ep-save-idle' }, '改动自动保存');
+    return h('span', { key: 'idle', className: 'ep-save-pill ep-save-idle' }, t('改动自动保存'));
   }
   if (status === 'saving') {
-    return h('span', { key: 'saving', className: 'ep-save-pill ep-save-saving ep-pill-swap', role: 'status', 'aria-live': 'polite' }, h(Spinner, { size: 12 }), '正在同步…');
+    return h('span', { key: 'saving', className: 'ep-save-pill ep-save-saving ep-pill-swap', role: 'status', 'aria-live': 'polite' }, h(Spinner, { size: 12 }), t('正在同步…'));
   }
   if (status === 'error') {
     return h(
       'span',
       { key: `error-${state.at || 0}`, className: 'ep-save-pill ep-save-error ep-nudge', role: 'status', 'aria-live': 'polite' },
       h(Icon, { name: 'alert', size: 12 }),
-      h('span', { title: state.error }, '同步失败'),
-      h('button', { type: 'button', className: 'ep-save-retry', onClick: onRetry }, '重试'),
+      h('span', { title: state.error }, t('同步失败')),
+      h('button', { type: 'button', className: 'ep-save-retry', onClick: onRetry }, t('重试')),
     );
   }
   return h(
     'span',
     { key: `saved-${state.at || 0}`, className: 'ep-save-pill ep-save-ok ep-pill-swap', role: 'status', 'aria-live': 'polite' },
     h(Icon, { name: 'check', size: 12, className: 'ep-pop-in' }),
-    `已同步${state.at ? ` · ${formatClock(state.at)}` : ''}`,
+    t('已同步{time}', { time: state.at ? ` · ${formatClock(state.at)}` : '' }),
   );
 }
 
 export function Toast({ toast, onDismiss, onPause, onResume }) {
+  const t = useT();
   if (!toast) return null;
   const tone = toast.tone || 'info';
   const icon = tone === 'error' || tone === 'warn' ? 'alert' : tone === 'ok' ? 'check' : 'spark';
@@ -833,11 +848,12 @@ export function Toast({ toast, onDismiss, onPause, onResume }) {
     },
     h(Icon, { name: icon, size: 15 }),
     h('span', { className: 'ep-toast-text' }, toast.text),
-    h(IconButton, { icon: 'x', label: '关闭提示', onClick: onDismiss, size: 13 }),
+    h(IconButton, { icon: 'x', label: t('关闭提示'), onClick: onDismiss, size: 13 }),
   );
 }
 
 export function ConnectionBanner({ status, error, onRetry }) {
+  const t = useT();
   const offline = status === 'offline';
   return h(
     Collapse,
@@ -846,20 +862,21 @@ export function ConnectionBanner({ status, error, onRetry }) {
       'div',
       { className: 'ep-connection', role: 'status' },
       h(Icon, { name: 'alert', size: 15 }),
-      h('div', { className: 'ep-connection-copy' }, h('strong', null, '未连接到 DSH 宿主'), h('span', null, error || '暂时无法读取评审进度或同步设置，请确认宿主服务运行中。')),
-      h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: onRetry, children: '重新连接' }),
+      h('div', { className: 'ep-connection-copy' }, h('strong', null, t('未连接到 DSH 宿主')), h('span', null, error || t('暂时无法读取评审进度或同步设置，请确认宿主服务运行中。'))),
+      h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: onRetry, children: t('重新连接') }),
     ),
   );
 }
 
 export function DisconnectedState({ error, onRetry }) {
+  const t = useT();
   return h(
     'section',
     { className: 'ep-empty-history ep-rise' },
     h('div', { className: 'ep-empty-history-icon ep-empty-history-icon-error' }, h(Icon, { name: 'alert', size: 22 })),
-    h('h3', null, '未连接到 DSH 宿主'),
-    h('p', null, error || '无法读取阵容与评审进度。连接恢复后会自动刷新；已保存的本地阵容不会丢失。'),
-    h('div', { className: 'ep-empty-history-actions' }, h(Button, { variant: 'primary', size: 'sm', icon: 'refresh', onClick: onRetry, children: '重新连接' })),
+    h('h3', null, t('未连接到 DSH 宿主')),
+    h('p', null, error || t('无法读取阵容与评审进度。连接恢复后会自动刷新；已保存的本地阵容不会丢失。')),
+    h('div', { className: 'ep-empty-history-actions' }, h(Button, { variant: 'primary', size: 'sm', icon: 'refresh', onClick: onRetry, children: t('重新连接') })),
   );
 }
 
@@ -871,7 +888,9 @@ export function Skeleton({ lines = 3, className }) {
   );
 }
 
-export function Meter({ label, value, max, marker, locked, tone, formatValue, hint, lockLabel = '已锁工具' }) {
+export function Meter({ label, value, max, marker, locked, tone, formatValue, hint, lockLabel }) {
+  const t = useT();
+  const resolvedLockLabel = lockLabel || t('已锁工具');
   const safeMax = Number(max) > 0 ? Number(max) : 1;
   const safeValue = Math.max(0, Number(value) || 0);
   const ratio = Math.min(1, safeValue / safeMax);
@@ -883,7 +902,7 @@ export function Meter({ label, value, max, marker, locked, tone, formatValue, hi
       { className: 'ep-meter-head' },
       h('span', { className: 'ep-meter-label' }, label),
       h('span', { className: 'ep-meter-value' }, formatValue ? formatValue(safeValue, safeMax) : `${Math.round(safeValue)} / ${Math.round(safeMax)}`),
-      locked ? h('span', { className: 'ep-meter-lock', title: hint || '已触发收口锁' }, h(Icon, { name: 'lock', size: 11 }), lockLabel) : null,
+      locked ? h('span', { className: 'ep-meter-lock', title: hint || t('已触发收口锁') }, h(Icon, { name: 'lock', size: 11 }), resolvedLockLabel) : null,
     ),
     h(
       'div',

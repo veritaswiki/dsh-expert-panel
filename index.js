@@ -7,6 +7,7 @@ import {
   rosterSetupHint,
 } from "./lib/contracts.js";
 import { Config, PLUGIN_VERSION, loadPersistedSettings } from "./lib/config-store.js";
+import { assertConfigRoutesAvailable, readHostModelCatalog } from "./lib/model-catalog.js";
 import { buildLiveSessionDigest, extractTextFromBlocks, truncateText } from "./lib/session-analytics.js";
 import {
   CATEGORY_LABELS,
@@ -296,6 +297,10 @@ export function apply(ctx, rawConfig = {}) {
       const setupHint = rosterSetupHint(config);
       if (setupHint !== null) throw new Error(setupHint);
 
+      // The UI only offers routes from DSH's model picker; this Host-side gate
+      // also protects hand-edited settings from selecting anything else.
+      await assertConfigRoutesAvailable(ctx, config);
+
       const enableArbiter = config.enableArbiter !== false;
       const tier = enableArbiter ? "review" : "review_no_arbiter";
       let userGuidance = "";
@@ -483,27 +488,38 @@ export function apply(ctx, rawConfig = {}) {
     }
 
     if (parsed.kind === "routes") {
-      const llm = ctx.get("llm");
-      if (!llm) return { kind: "error", text: "llm 服务不可用，无法列出模型路由。" };
-      const providers = llm.listProviders();
-      const lines = [];
-      for (const provider of providers) {
-        let models = [];
-        try {
-          models = await llm.listModels(provider.id);
-        } catch {
-          models = [];
-        }
-        lines.push(`- **${provider.id}** — ${provider.name}`);
-        for (const model of models) lines.push(`    - \`${provider.id}/${model.id}\` · ${model.name}`);
+      const catalog = await readHostModelCatalog(ctx);
+      if (!catalog.ok) {
+        return {
+          kind: "error",
+          text: `${catalog.reason}。请先在 DSH 中配置 provider 与模型凭据，再查看模型目录。`,
+        };
       }
+      const lines = [];
+      for (const provider of catalog.groups) {
+        lines.push(`- **${provider.id}** — ${provider.name}`);
+        for (const model of provider.models) {
+          const efforts = Array.isArray(model.reasoning?.efforts)
+            ? model.reasoning.efforts
+                .map((effort) => (typeof effort === "string" ? effort : effort?.id))
+                .filter(Boolean)
+            : [];
+          lines.push(
+            `    - \`${provider.id}/${model.id}\` · ${model.name}${efforts.length > 0 ? `（推理档位：${efforts.join(" / ")}）` : ""}`,
+          );
+        }
+      }
+      const failureLines = catalog.failures.map(
+        (failure) => `- ⚠️ **${failure.id}** — ${failure.name} 读取失败：${failure.message}`,
+      );
       return {
         kind: "success",
         text: [
-          `### 当前可用模型路由（用于配置专家库 panelists）`,
-          lines.length > 0 ? lines.join("\n") : "（没有已注册的 provider）",
+          `### DSH 模型选择目录（配置专家阵容的唯一来源）`,
+          lines.length > 0 ? lines.join("\n") : "（DSH 模型目录为空）",
+          ...(failureLines.length > 0 ? ["", "### 读取失败的 provider", ...failureLines] : []),
           "",
-          `提示：目录仅供参考，适配器也可能接受未列出的模型 id。把选中的路由写进插件配置的 \`panelists\` 即可加入专家库。`,
+          `提示：插件只接受上面列出的 provider/model 与推理档位；请打开「DSH 专家团 → 设置」从同一份目录中选择，不支持手填未列出的路由。`,
         ].join("\n"),
       };
     }

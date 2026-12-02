@@ -22,6 +22,9 @@
 - **完成态就地操作**：裁决 / 轨迹 / 任务单三页签（消除重复按钮、切页签不跳动、无正文失败记录可直接看轨迹）；Markdown 渲染（h1–h6 标题、引用块、列表、代码、表格）；复制完整指派单、打开终裁会话、按专家追问；追问输入按卡片精准聚焦，Enter 发送、Esc 取消。
 - **收尾二次确认**：第一次点击变为确认条并默认聚焦安全的「取消」按钮，带 GPU 倒计时条、Esc 取消并恢复焦点至触发按钮、点外部取消，4.2 秒自动复原；全部收尾仅在有多个运行批次时出现。
 - **可访问性**：语义化 checkbox/switch/tab、WAI-ARIA 方向键/Home/End 导航、focus-visible、44px 触控区、深浅色 WCAG AA 对比度（含主按钮与完成节点）、`aria-live` 状态播报、减少动态效果与非动效色彩反馈。
+- **模型选择强制单一来源**：新增 Host 侧 `lib/model-catalog.js`，在每次保存配置与每次启动评审前用 DSH 的 `llm.listProviders()` / `listModels()` / `resolveModelInfo()` 校验每一条 provider/model 与推理档位；未列出的路由返回 400/拒绝启动，模型目录不可用时失败关闭（503 / 明确提示），不再接受手填或适配器“可能接受”的未列出模型。`/expert routes` 改为只打印 DSH 模型目录，并明确不支持手填路由。
+- **中英双语界面**：客户端注册 `ctx.locale` 的 `expert-panel` 命名空间，内置完整中英词典；设置、运行、追问、裁决/轨迹/任务单、空状态、错误与 ARIA 标签跟随 DSH 语言设置即时切换；`locale/zh.json` 与 `locale/en.json` 同步更新。
+- **双语 GitHub Pages 与 README**：新增 `docs/` 双语落地页与 `.github/workflows/pages.yml`，重写 `README.md` / `README.en.md`，补齐语言切换、0.3.0 特性、DSH 模型选择规则、架构与安装说明。
 
 ### Fixed
 
@@ -41,8 +44,8 @@
 
 ### Verified
 
-- `npm test`：语法检查 + 机器架构门禁（`arch-check`）+ 72 个单测全部通过（覆盖契约、配置原子落盘与回滚、会话分析、提示词与触发、看门狗/O3 收口/多轮追问/状态存储、HTTP 信任围栏与 400/413 边界、客户端存储与打包器冲突校验、流水线全链路）。
-- `npm run audit:paths`、`npm run check:sanitize` 与 `npm pack --dry-run`：通过（0 hits，零 runtime/dev 依赖，21 文件）。
+- `npm test`：语法检查 + 机器架构门禁（`arch-check`）+ 84 个单测全部通过（覆盖契约、配置原子落盘与回滚、会话分析、提示词与触发、看门狗/O3 收口/多轮追问/状态存储、HTTP 信任围栏与 400/413 边界、DSH 模型目录校验、客户端存储与打包器冲突校验、中英词典完整性、流水线全链路）。
+- `npm run audit:paths`、`npm run check:sanitize` 与 `npm pack --dry-run`：通过（0 hits，零 runtime/dev 依赖，22 文件）。
 - Playwright + Chromium 实机交互与视觉巡检：空阵容、空目录、取证排序/锁定/搜索、保存失败防轮询回滚与重试、单/多/零会话绑定、运行中双锁与灾备、收尾安全聚焦与 Esc 焦点恢复、完成/降级/失败/收尾卡、多卡追问聚焦、键盘导航、断连恢复、深/浅色、1440/640/390px（0 横向溢出）、深浅色 WCAG AA 对比度（含主按钮与阶段完成节点）、减少动态效果、57 卡压测（57.5 fps / p95 16.8ms / CLS = 0）。
 
 ## [0.2.1] - 2026-11-29

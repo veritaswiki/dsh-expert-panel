@@ -191,6 +191,8 @@ test("build-client assembles deterministic bundle with zero ESM leakage and byte
   assert.ok(!/^\s*export\s+(?:function|const|let|class)\b/m.test(bundle), "no top-level export keywords remain");
   assert.ok(!/^\s*import\s+[\s\S]*?from\s+['"]/m.test(bundle), "no import statements remain");
   assert.ok(bundle.includes("ctx.inject(['modelDirectories']"), "preserves modelDirectories injection");
+  assert.ok(bundle.includes("ctx.locale.register"), "registers the expert-panel locale dictionaries");
+  assert.ok(bundle.includes("inject: ['slots', 'sessions', 'uiWorkspace', 'locale']"), "waits for the host locale service");
 
   const cssDeclIdx = bundle.indexOf("const EP_CSS = `");
   const contractsIdx = bundle.indexOf("/* ═══ lib/contracts.js ═══ */");

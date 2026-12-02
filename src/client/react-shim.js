@@ -10,6 +10,8 @@ export const React = globalThis.React ?? {
   Fragment: Symbol.for("react.fragment"),
   memo: (fn) => fn,
   createElement: () => null,
+  createContext: (value) => ({ _currentValue: value, Provider: Symbol.for("react.provider") }),
+  useContext: (context) => context?._currentValue ?? null,
 };
 
 export const h = (...args) => React.createElement(...args);

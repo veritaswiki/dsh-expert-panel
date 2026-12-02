@@ -1,4 +1,13 @@
 import { EP_CSS, React, h } from './react-shim.js';
+import {
+  I18N_NS,
+  I18nProvider,
+  createTranslator,
+  registerI18n,
+  setDefaultTranslator,
+  translate,
+  useT,
+} from './i18n.js';
 import { buildSavePayload, hasRoster, normalizeConfig } from '../../lib/contracts.js';
 import {
   callHostApi,
@@ -39,7 +48,9 @@ const EMPTY_PANEL_SNAPSHOT = Object.freeze({
   hasLive: false,
 });
 
-export function ExpertPanel({ sessionId, store, openSession }) {
+export function ExpertPanel({ sessionId, store, openSession, t: slotT }) {
+  const inheritedT = useT();
+  const t = typeof slotT === 'function' ? slotT : inheritedT;
   const currentSessionId = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
   let panelSnap = EMPTY_PANEL_SNAPSHOT;
   try {
@@ -121,10 +132,10 @@ export function ExpertPanel({ sessionId, store, openSession }) {
             setSaveState({
               status: 'error',
               at: Date.now(),
-              error: error?.message || (isHydration ? '本地阵容尚未同步到宿主' : '同步失败'),
+              error: error?.message || (isHydration ? t('本地阵容尚未同步到宿主') : t('同步失败')),
             });
             if (isHydration) {
-              showToast('本地阵容尚未同步到宿主；可在设置页点「重试」。', 'warn');
+              showToast(t('本地阵容尚未同步到宿主；可在设置页点「重试」。'), 'warn');
             }
           }
         } finally {
@@ -134,7 +145,7 @@ export function ExpertPanel({ sessionId, store, openSession }) {
       inflightRef.current = task;
       return task;
     },
-    [store, showToast],
+    [store, showToast, t],
   );
 
   const hydrateFromHost = React.useCallback(
@@ -179,11 +190,11 @@ export function ExpertPanel({ sessionId, store, openSession }) {
       return data;
     } catch (error) {
       if (!mountedRef.current) return null;
-      setConnection({ status: 'offline', error: error.message || '无法连接宿主' });
+      setConnection({ status: 'offline', error: error.message || t('无法连接宿主') });
       setBooted(true);
       return null;
     }
-  }, [hydrateFromHost, store]);
+  }, [hydrateFromHost, store, t]);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -320,15 +331,15 @@ export function ExpertPanel({ sessionId, store, openSession }) {
     const command = summonText.trim();
     if (!command || summonBusy) return;
     if (connection.status === 'offline') {
-      showToast('当前与宿主断连，恢复后即可发起评审。', 'warn');
+      showToast(t('当前与宿主断连，恢复后即可发起评审。'), 'warn');
       return;
     }
     if (!effectiveSessionId) {
-      showToast('当前没有在线会话；先打开一个对话，或直接输入 @专家。', 'warn');
+      showToast(t('当前没有在线会话；先打开一个对话，或直接输入 @专家。'), 'warn');
       return;
     }
     if (liveGroups.length > 0) {
-      showToast('已有评审在运行；先收尾或等它结束。', 'warn');
+      showToast(t('已有评审在运行；先收尾或等它结束。'), 'warn');
       return;
     }
     setSummonBusy(true);
@@ -336,13 +347,13 @@ export function ExpertPanel({ sessionId, store, openSession }) {
       const res = await callHostApi('summon', 'POST', { sessionId: effectiveSessionId, command }, 20000);
       if (res.ok) {
         setSummonText('');
-        showToast(String(res.text || '已发起评审').split('\n')[0], 'ok');
+        showToast(String(res.text || t('已发起评审')).split('\n')[0], 'ok');
         await pollHost();
       } else {
-        showToast(String(res.text || '未能发起评审'), 'warn');
+        showToast(String(res.text || t('未能发起评审')), 'warn');
       }
     } catch (error) {
-      showToast(error.message || '未能发起评审', 'error');
+      showToast(error.message || t('未能发起评审'), 'error');
     } finally {
       setSummonBusy(false);
     }
@@ -352,24 +363,24 @@ export function ExpertPanel({ sessionId, store, openSession }) {
     async (group, target, question) => {
       const targetSessionId = group.sessionId || effectiveSessionId;
       if (!targetSessionId || !target || !question) {
-        showToast('当前会话不在线，无法从面板追问。', 'warn');
+        showToast(t('当前会话不在线，无法从面板追问。'), 'warn');
         return false;
       }
       try {
         const res = await callHostApi('summon', 'POST', { sessionId: targetSessionId, command: `ask ${target} ${question}` }, 20000);
         if (res.ok) {
-          showToast(String(res.text || '已发送追问').split('\n')[0], 'ok');
+          showToast(String(res.text || t('已发送追问')).split('\n')[0], 'ok');
           await pollHost();
           return true;
         }
-        showToast(String(res.text || '追问未发送'), 'warn');
+        showToast(String(res.text || t('追问未发送')), 'warn');
         return false;
       } catch (error) {
-        showToast(error.message || '追问未发送', 'error');
+        showToast(error.message || t('追问未发送'), 'error');
         return false;
       }
     },
-    [effectiveSessionId, pollHost, showToast],
+    [effectiveSessionId, pollHost, showToast, t],
   );
 
   const handleStop = React.useCallback(
@@ -378,15 +389,15 @@ export function ExpertPanel({ sessionId, store, openSession }) {
       setStopBusy(true);
       try {
         await callHostApi('stop', 'POST', { childId, sessionId: targetSessionId || effectiveSessionId });
-        showToast('已发送收尾信号；专家会汇总现有证据并释放主会话。', 'ok');
+        showToast(t('已发送收尾信号；专家会汇总现有证据并释放主会话。'), 'ok');
         await pollHost();
       } catch (error) {
-        showToast(error.message || '收尾请求失败', 'error');
+        showToast(error.message || t('收尾请求失败'), 'error');
       } finally {
         setStopBusy(false);
       }
     },
-    [effectiveSessionId, pollHost, showToast],
+    [effectiveSessionId, pollHost, showToast, t],
   );
 
   const handleStopAll = async () => {
@@ -395,10 +406,10 @@ export function ExpertPanel({ sessionId, store, openSession }) {
     setStopBusy(true);
     try {
       await Promise.all(sessionIds.map((target) => callHostApi('stop', 'POST', { sessionId: target })));
-      showToast('已发送全部收尾信号。', 'ok');
+      showToast(t('已发送全部收尾信号。'), 'ok');
       await pollHost();
     } catch (error) {
-      showToast(error.message || '全部收尾失败', 'error');
+      showToast(error.message || t('全部收尾失败'), 'error');
     } finally {
       setStopBusy(false);
     }
@@ -449,17 +460,17 @@ export function ExpertPanel({ sessionId, store, openSession }) {
   );
 
   const subtitle = hostUnknown
-    ? '未连接到 DSH 宿主；恢复后会自动刷新阵容与评审进度。'
+    ? t('未连接到 DSH 宿主；恢复后会自动刷新阵容与评审进度。')
     : !rosterReady
-      ? '先选至少 1 位取证专家；系统不会预置任何模型。'
+      ? t('先选至少 1 位取证专家；系统不会预置任何模型。')
       : liveCount > 0
-        ? `${liveCount} 个评审批次进行中 · 步数与有效工时收口保护已开启`
+        ? t('{count} 个评审批次进行中 · 步数与有效工时收口保护已开启', { count: liveCount })
         : cfg.enableArbiter !== false
-          ? '① 独立取证 → ② 交叉互审 → ③ 终裁定稿'
-          : '① 独立取证 → ② 交叉互审（终裁已关闭）';
+          ? t('① 独立取证 → ② 交叉互审 → ③ 终裁定稿')
+          : t('① 独立取证 → ② 交叉互审（终裁已关闭）');
   const scopeItems = [
-    { id: 'session', label: '本会话', count: sessionHistory.length },
-    { id: 'all', label: '全部', count: allHistory.length },
+    { id: 'session', label: t('本会话'), count: sessionHistory.length },
+    { id: 'all', label: t('全部'), count: allHistory.length },
   ];
 
   const header = h(
@@ -469,19 +480,19 @@ export function ExpertPanel({ sessionId, store, openSession }) {
       'div',
       { className: 'ep-brand' },
       h('span', { className: 'ep-mark', 'aria-hidden': true }, h(Icon, { name: 'logo', size: 26 })),
-      h('div', { className: 'ep-brand-copy' }, h('h1', null, 'DSH 专家团'), h('p', null, subtitle)),
+      h('div', { className: 'ep-brand-copy' }, h('h1', null, t('DSH 专家团')), h('p', null, subtitle)),
     ),
     h(
       'div',
       { className: 'ep-head-right' },
       h(SegmentedControl, {
         items: [
-          { id: 'monitor', label: '运行', badge: liveCount > 0 ? String(liveCount) : undefined },
-          { id: 'settings', label: '设置', dot: !rosterReady && !hostUnknown },
+          { id: 'monitor', label: t('运行'), badge: liveCount > 0 ? String(liveCount) : undefined },
+          { id: 'settings', label: t('设置'), dot: !rosterReady && !hostUnknown },
         ],
         value: activeTab,
         onChange: handleTab,
-        ariaLabel: 'DSH 专家团视图',
+        ariaLabel: t('DSH 专家团视图'),
       }),
     ),
   );
@@ -526,10 +537,10 @@ export function ExpertPanel({ sessionId, store, openSession }) {
                         busy: summonBusy,
                         disabledReason:
                           connection.status === 'offline'
-                            ? '当前与宿主断连，恢复后即可发起评审。'
+                            ? t('当前与宿主断连，恢复后即可发起评审。')
                             : effectiveSessionId
                               ? ''
-                              : '暂无在线会话；先打开一个对话，或在对话里直接输入 @专家。',
+                              : t('暂无在线会话；先打开一个对话，或在对话里直接输入 @专家。'),
                         targetSession,
                         selectableSessions,
                         onSelectSession: setPickedSessionId,
@@ -576,10 +587,10 @@ export function ExpertPanel({ sessionId, store, openSession }) {
                                     setScope(nextScope);
                                     setHistoryLimit(20);
                                   },
-                                  ariaLabel: '评审记录范围',
+                                  ariaLabel: t('评审记录范围'),
                                 })
-                              : h('span', { className: 'ep-history-label' }, '历史记录'),
-                            liveGroups.length > 0 ? h('span', { className: 'ep-history-hint' }, '运行中的批次不计入历史') : null,
+                              : h('span', { className: 'ep-history-label' }, t('历史记录')),
+                            liveGroups.length > 0 ? h('span', { className: 'ep-history-hint' }, t('运行中的批次不计入历史')) : null,
                           )
                         : null,
                       displayedHistory.length > 0
@@ -611,7 +622,10 @@ export function ExpertPanel({ sessionId, store, openSession }) {
                                     size: 'sm',
                                     icon: 'chevron',
                                     onClick: () => setHistoryLimit((n) => n + 20),
-                                    children: `显示更早的 ${Math.min(20, displayedHistory.length - historyLimit)} 条（剩余 ${displayedHistory.length - historyLimit} 条）`,
+                                    children: t('显示更早的 {count} 条（剩余 {remaining} 条）', {
+                                      count: Math.min(20, displayedHistory.length - historyLimit),
+                                      remaining: displayedHistory.length - historyLimit,
+                                    }),
                                   }),
                                 )
                               : null,
@@ -628,16 +642,20 @@ export function ExpertPanel({ sessionId, store, openSession }) {
               );
 
   return h(
-    'div',
-    { className: 'ep-scroll-shell' },
-    h(PanelStyles),
+    I18nProvider,
+    { t },
     h(
       'div',
-      { className: 'ep-panel' },
-      header,
-      hostUnknown ? null : h(ConnectionBanner, { status: connection.status, error: connection.error, onRetry: handleRetryConnection }),
-      body,
-      h(Toast, { toast, onDismiss: dismissToast, onPause: pauseToast, onResume: resumeToast }),
+      { className: 'ep-scroll-shell' },
+      h(PanelStyles),
+      h(
+        'div',
+        { className: 'ep-panel' },
+        header,
+        hostUnknown ? null : h(ConnectionBanner, { status: connection.status, error: connection.error, onRetry: handleRetryConnection }),
+        body,
+        h(Toast, { toast, onDismiss: dismissToast, onPause: pauseToast, onResume: resumeToast }),
+      ),
     ),
   );
 }
@@ -674,11 +692,42 @@ export function apply(ctx) {
       'span',
       {
         style: { position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
-        title: 'DSH 专家团',
+        title: translate('DSH 专家团'),
       },
       h(Icon, { name: 'logo', size }),
     );
   }
+
+  // Bind this plugin's dictionaries to DSH's live locale service. The slot
+  // entry below declares the namespace so DSH hands the panel a new `t` on
+  // every language switch, re-rendering the whole tree without a reload.
+  const localeService = (() => {
+    try {
+      return ctx.locale ?? ctx.get?.('locale');
+    } catch {
+      return undefined;
+    }
+  })();
+  if (localeService) {
+    setDefaultTranslator(createTranslator(localeService));
+    try {
+      ctx.effect(() => registerI18n({ locale: localeService }), 'expert-panel: dictionaries');
+    } catch {
+      registerI18n({ locale: localeService });
+    }
+  } else {
+    try {
+      ctx.inject(['locale'], (scope) => {
+        if (!scope.locale) return;
+        setDefaultTranslator(createTranslator(scope.locale));
+        ctx.effect(() => registerI18n({ locale: scope.locale }), 'expert-panel: dictionaries');
+      });
+    } catch {
+      /* Older hosts without a locale service keep the Chinese source copy. */
+    }
+  }
+  const hasLocale = Boolean(localeService && localeService.register);
+  const panelT = createTranslator(localeService);
 
   try {
     const ready = typeof ctx.get === 'function' ? ctx.get('modelDirectories') : null;
@@ -697,7 +746,10 @@ export function apply(ctx) {
   });
 
   ctx.slots.inject('main', () =>
-    ctx.slots.register({ name: 'main', key: 'expert-panel' }, (props) => h(ExpertPanel, { ...props, store, openSession: openExpertSession })),
+    ctx.slots.register(
+      { name: 'main', key: 'expert-panel', ...(hasLocale ? { locale: I18N_NS } : {}) },
+      (props) => h(ExpertPanel, { ...props, store, openSession: openExpertSession }),
+    ),
   );
   ctx.slots.inject('sidebar.panellist', () =>
     ctx.slots.register(
@@ -705,7 +757,7 @@ export function apply(ctx) {
         name: 'sidebar.panellist',
         id: 'expert-panel',
         order: 16,
-        label: () => 'DSH 专家团',
+        label: () => panelT('DSH 专家团'),
       },
       ExpertPanelIcon,
     ),

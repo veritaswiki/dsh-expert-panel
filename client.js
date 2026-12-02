@@ -1349,6 +1349,431 @@ function isValidChildId(childId) {
   );
 }
 
+/* ═══ src/client/i18n.js ═══ */
+/**
+ * DSH client locale namespace owned by this plugin.
+ * DSH's `ctx.locale` registry requires both baseline dictionaries (`zh` and
+ * `en`); keys are the Chinese source strings so a missing translation still
+ * renders readable copy instead of a raw key.
+ */
+const I18N_NS = 'expert-panel';
+
+const EN = {
+  'DSH 专家团': 'DSH Expert Panel',
+  'DSH 专家团视图': 'DSH Expert Panel view',
+  '本地阵容尚未同步到宿主': "The local roster hasn't synced to the host yet",
+  '同步失败': 'Sync failed',
+  '本地阵容尚未同步到宿主；可在设置页点「重试」。':
+    "The local roster hasn't synced to the host yet. Use Retry on the Settings page.",
+  '无法连接宿主': 'Cannot reach the host',
+  '当前与宿主断连，恢复后即可发起评审。':
+    'Disconnected from the host. You can start a review once the connection recovers.',
+  '当前没有在线会话；先打开一个对话，或直接输入 @专家。':
+    'No session is online. Open a conversation first, or type @Expert directly.',
+  '已有评审在运行；先收尾或等它结束。':
+    'A review is already running. Wrap it up or wait for it to finish.',
+  '已发起评审': 'Review started',
+  '未能发起评审': 'Could not start the review',
+  '当前会话不在线，无法从面板追问。':
+    "The current session is offline; you can't follow up from the panel.",
+  '已发送追问': 'Follow-up sent',
+  '追问未发送': 'Follow-up not sent',
+  '已发送收尾信号；专家会汇总现有证据并释放主会话。':
+    'Wrap-up signal sent. Experts will summarize the evidence they have and release the main session.',
+  '收尾请求失败': 'Wrap-up request failed',
+  '已发送全部收尾信号。': 'Wrap-up signal sent to all experts.',
+  '全部收尾失败': 'Could not wrap up all experts',
+  '未连接到 DSH 宿主；恢复后会自动刷新阵容与评审进度。':
+    'Not connected to the DSH host. The roster and review progress refresh automatically when it recovers.',
+  '先选至少 1 位取证专家；系统不会预置任何模型。':
+    'Select at least one evidence expert first; the system presets no models.',
+  '{count} 个评审批次进行中 · 步数与有效工时收口保护已开启':
+    '{count} review batch(es) running · step and active-work wrap-up guards are on',
+  '① 独立取证 → ② 交叉互审 → ③ 终裁定稿':
+    '① Independent evidence → ② Cross-review → ③ Arbiter verdict',
+  '① 独立取证 → ② 交叉互审（终裁已关闭）':
+    '① Independent evidence → ② Cross-review (arbiter off)',
+  '本会话': 'This session',
+  '全部': 'All',
+  '运行': 'Runs',
+  '设置': 'Settings',
+  '暂无在线会话；先打开一个对话，或在对话里直接输入 @专家。':
+    'No session is online. Open a conversation, or type @Expert directly in the chat.',
+  '评审记录范围': 'Review history scope',
+  '历史记录': 'History',
+  '运行中的批次不计入历史': 'Running batches are not counted in history',
+  '显示更早的 {count} 条（剩余 {remaining} 条）':
+    'Show {count} earlier (remaining: {remaining})',
+
+  '宿主没有提供模型目录': 'The host did not provide a model catalog',
+  '宿主模型目录读取失败': 'Could not read the host model catalog',
+  '宿主还没有返回任何模型': 'The host has not returned any models yet',
+  '需要宿主启用 @deepseek-ai/dsh-client-ui-model-selection。启用后这里会自动列出与新会话窗口同源的模型。':
+    'Enable @deepseek-ai/dsh-client-ui-model-selection on the host. This list will then mirror the new-session model picker.',
+  '修好 DSH 的 provider 配置后，点「重新加载模型目录」。':
+    'Fix the DSH provider configuration, then choose Reload model catalog.',
+  '先在 DSH 设置里配置 provider / 模型凭据，再回来点「重新加载模型目录」。':
+    'Configure provider/model credentials in DSH Settings first, then come back and choose Reload model catalog.',
+  '重新加载模型目录': 'Reload model catalog',
+  '先组一支能互相挑刺的队伍': 'Build a team that challenges each other',
+  '至少选 1 位取证专家。系统会自动编排 ':
+    'Select at least one evidence expert. The system will orchestrate ',
+  '① 独立取证': '① Independent evidence',
+  '② 交叉互审': '② Cross-review',
+  '（终裁已关闭）': ' (arbiter off)',
+  '③ 终裁定稿': '③ Arbiter verdict',
+  '选 2–3 位不同模型，盲区更少': 'Pick 2–3 different models to shrink blind spots',
+  '默认由第一位取证专家承担': 'The first evidence expert handles this by default',
+  '终裁可在设置关闭，只跑前两轮':
+    'You can turn the arbiter off in Settings and run only the first two stages',
+  '已关闭，只跑前两轮': 'Off; only the first two stages run',
+  '选择专家阵容': 'Choose expert roster',
+  '正在读取宿主模型目录…': 'Reading the host model catalog…',
+  '已发现 {count} 个可选模型': 'Found {count} selectable models',
+  '仓库不预置任何模型；未配置时 /expert 与 @专家 都不会启动。':
+    'The repository presets no models; without a roster, /expert and @Expert start nothing.',
+  '至少保留 1 位取证专家': 'Keep at least one evidence expert',
+  '点击移出取证阵容': 'Click to remove from the evidence roster',
+  '点击加入取证阵容': 'Click to add to the evidence roster',
+  '至少保留 1 位': 'Keep at least one',
+  '顺序决定默认互审/终裁与灾备优先级':
+    'Order sets the default reviewer/arbiter and failover priority',
+  '将 {label} 上移至 #{order}': 'Move {label} up to #{order}',
+  '上移至 #{order}（提升默认互审/终裁与灾备优先级）':
+    'Move up to #{order} (raises default reviewer/arbiter and failover priority)',
+  '当前配置（宿主目录里没有）': 'Current configuration (missing from the host catalog)',
+  '{count} 位取证 · 并行': '{count} evidence expert(s) · parallel',
+  '搜索模型或 provider': 'Search models or providers',
+  '清除搜索': 'Clear search',
+  '没有匹配的模型。': 'No matching models.',
+  '未勾选的模型不参与独立取证；勾选多位时可点 ↑ 调整 #1 优先级。至少保留 1 位取证专家。':
+    'Unchecked models do not join evidence gathering. With several selected, use ↑ to change #1 priority. Keep at least one evidence expert.',
+  '等待宿主提供模型目录…': 'Waiting for the host model catalog…',
+  '跟随第一位取证专家': 'Follow the first evidence expert',
+  '不指定': 'Not specified',
+  '{label}（当前配置，宿主目录里没有）':
+    '{label} (current configuration, missing from the host catalog)',
+  '{title}推理档位': '{title} reasoning effort',
+  '推理：默认': 'Effort: default',
+  '推理：{name}': 'Effort: {name}',
+  '推理：{effort}（当前值）': 'Effort: {effort} (current value)',
+  '当前自动使用：{label}（{route}）': 'Currently automatic: {label} ({route})',
+  '还没有取证阵容；先在 ① 里选至少 1 位。':
+    'No evidence roster yet; select at least one model in ①.',
+  '当前：{route}': 'Current: {route}',
+  '不指定时，指派单会写「当前会话模型」。':
+    'When unspecified, the dispatch says “current session model”.',
+  '单次专家步数预算 · 当前 {steps} 步': 'Per-expert step budget · currently {steps} steps',
+  '{value} 步': '{value} steps',
+  '{percent}% 开始提示收口': '{percent}% wrap-up nudge',
+  '100% 锁定工具': '100% tool lock',
+  '{percent}% 提示收口': '{percent}% wrap-up nudge',
+  '100% 锁工具': '100% tool lock',
+  '达到 {percent}% 时注入收口提示；达到 100% 时锁定取证类工具，只允许输出结论。':
+    'At {percent}% a wrap-up nudge is injected; at 100% evidence tools lock and only the conclusion can be written.',
+  '单次有效工时上限 · 当前 {minutes} 分钟': 'Per-expert active-work limit · currently {minutes} min',
+  '{minutes} 分钟': '{minutes} min',
+  '有效工时 {percent}% 锁定工具': 'Active work {percent}% tool lock',
+  '{percent}% 锁工具': '{percent}% tool lock',
+  '有效工时不含工具执行等待；达到 {percent}% 时置位收口锁，强制专家先输出结论。':
+    'Active work excludes tool wait time; at {percent}% the wrap-up lock forces experts to write a conclusion first.',
+  '。': '.',
+  '独立取证': 'Independent evidence',
+  '取证': 'Evidence',
+  '进行中': 'Running',
+  '已完成': 'Completed',
+  '完成': 'Done',
+  '部分完成': 'Partially complete',
+  '超时收口': 'Timed out',
+  '步数收口': 'Step limit',
+  '上限收口': 'Token limit',
+  '等待': 'Waiting',
+  '多位专家并行只读核查代码与证据':
+    'Several experts inspect code and evidence in parallel, read-only',
+  '挑刺、推翻错误假设并收敛方案':
+    'Challenge claims, overturn wrong assumptions, and converge on a plan',
+  '输出可直接执行的《裁决与后续工作部署指派单》':
+    'Issue an executable verdict and work dispatch',
+  '{count} 位 · {first}{etc}': '{count} expert(s) · {first}{etc}',
+  ' 等': ' et al.',
+  '未配置': 'Not configured',
+  '交叉互审': 'Cross-review',
+  '终裁定稿': 'Arbiter verdict',
+  '已关闭': 'Off',
+  '调整自动同步到宿主，下一轮评审立即生效。':
+    'Changes sync to the host automatically and apply to the next review.',
+  '至少选 1 位取证专家；未配置前不会启动任何模型。':
+    'Select at least one evidence expert; no model starts before that.',
+  '取证阵容': 'Evidence roster',
+  '并行独立取证，只读；数量等于并行数。顺序决定默认互审/终裁与灾备优先级。':
+    'Parallel independent evidence, read-only; the count equals the parallel width. Order sets the default reviewer/arbiter and failover priority.',
+  '必填': 'Required',
+  '固定开启。互审官逐条核对证据、推翻错误结论，收敛出唯一执行方案。':
+    'Always on. The reviewer checks every claim, overturns wrong conclusions, and converges on one plan.',
+  '互审官': 'Reviewer',
+  '只读 · 单轮 · 严格防卡死': 'Read-only · one round · hang-proof',
+  '跟随第一位取证专家（{label}）': 'Follow the first evidence expert ({label})',
+  '终裁专家最终把关，并下发《裁决与后续工作部署指派单》。':
+    'The arbiter makes the final call and issues the verdict and work dispatch.',
+  '启用终裁专家': 'Enable arbiter',
+  '互审收敛后，再由终裁专家定稿': 'After cross-review converges, the arbiter finalizes',
+  '关闭后，互审结果直接作为最终指派单':
+    'When off, the cross-review result becomes the final dispatch',
+  '终裁专家': 'Arbiter',
+  '可写 · 步数与有效工时双熔断': 'Can write · step and active-work circuit breakers',
+  '终裁已关闭：流程只跑 ① 独立取证 → ② 交叉互审，更快更省。':
+    'Arbiter off: only ① independent evidence → ② cross-review run; faster and cheaper.',
+  '日常主力（可选）': 'Daily main model (optional)',
+  '指派单的回交目标；不改变流水线执行。':
+    'Hand-back target for the dispatch; does not change pipeline execution.',
+  '日常主力模型': 'Daily main model',
+  '仅用于指派单抬头与交接口径': 'Only used in the dispatch header and hand-off wording',
+  '不指定（使用当前会话模型）': 'Not specified (use the current session model)',
+  '门禁与收口': 'Approval & wrap-up',
+  '系统用硬性预算保证每次召唤都有结论，不会无限跑下去。':
+    'Hard budgets guarantee every summon reaches a conclusion instead of running forever.',
+  '启动前人工确认': 'Ask for approval before starting',
+  '主力模型主动申请时，弹一次极简确认卡；你手动 /expert 不弹':
+    'When the main model requests the panel, show one minimal confirmation card; manual /expert does not prompt',
+  '召唤即刻执行，零弹窗（更省事，也更容易误触）':
+    'Run immediately with no prompt (fewer clicks, easier to trigger by accident)',
+  '未配置阵容时，/expert、@专家 与 consult_expert_panel 都不会启动任何模型。':
+    'Without a roster, /expert, @Expert, and consult_expert_panel start no models.',
+
+  ' · {count} 位': ' · {count} expert(s)',
+  '{label} 等 {count} 位': '{label} et al. ({count})',
+  '专家': 'Expert',
+  ' · {count} 灾备': ' · {count} failover(s)',
+  ' · 只跑前两轮': ' · first two stages only',
+  '当前会话还没有评审记录': 'No reviews in this session yet',
+  '还没有评审记录': 'No reviews yet',
+  '在上方输入问题即可开始，或在对话里直接说「@专家 帮我看看」。':
+    'Type a question above to start, or say “@Expert take a look” in the chat.',
+  '遇到复杂排障或方案分歧时，随时在上方发起；结论会自动沉淀在这里。':
+    'Start one above whenever debugging gets complex or a plan is disputed; conclusions land here automatically.',
+  '查看全部 {count} 条记录': 'View all {count} records',
+  '概览': 'Overview',
+  ' 次评审': ' review(s)',
+  ' 步': ' steps',
+  ' 次灾备': ' failovers',
+  '发起一次多轮评审': 'Start a multi-round review',
+  '打开设置调整阵容': 'Open Settings to adjust the roster',
+  '① {count} 位取证': '① {count} evidence',
+  '② {label}': '② {label}',
+  '③ {label}': '③ {label}',
+  '终裁已关闭': 'Arbiter off',
+  '描述卡点、报错或方案分歧；也可以在对话里直接说「@专家 帮我看看」…':
+    'Describe the blocker, error, or disputed plan; you can also say “@Expert take a look” in the chat…',
+  '描述要评审的问题': 'Describe the problem to review',
+  '@专家 ': '@Expert ',
+  '复制 @专家': 'Copy @Expert',
+  '已复制': 'Copied',
+  '已复制「@专家 」，粘贴到对话输入框即可。':
+    'Copied “@Expert ”; paste it into the chat input.',
+  '发起中…': 'Starting…',
+  '发起评审': 'Start review',
+  'Enter 发起至「{title}」· Shift+Enter 换行 · 含步数与有效工时收口保护':
+    'Enter to start in “{title}” · Shift+Enter for a new line · step and active-work wrap-up guards on',
+  'Enter 发起 · Shift+Enter 换行 · 全程有步数与有效工时收口保护':
+    'Enter to start · Shift+Enter for a new line · step and active-work wrap-up guards throughout',
+  '目标会话': 'Target session',
+  '选择发起评审的目标会话': 'Choose the target session for the review',
+  '准备中': 'Preparing',
+  '评审进行中 · {count} 个批次': 'Review in progress · {count} batch(es)',
+  '{stage} · 已运行 {duration} · 预算与收口保护已开启':
+    '{stage} · running for {duration} · budgets and wrap-up guards on',
+  '查看进度': 'View progress',
+  '全部收尾': 'Wrap up all',
+  '停止所有运行中的专家，已产出的证据会保留并汇总。':
+    'Stop all running experts; evidence already produced is kept and summarized.',
+  '原路由 {from} 首步无输出（{reason}），已自动切换至 {to}':
+    'Original route {from} produced no output on its first step ({reason}); switched automatically to {to}',
+  '失败': 'Failed',
+  '已收尾': 'Wrapped up',
+  '已完成': 'Completed',
+  '路由灾备': 'Route failover',
+  '接替 {route}': 'Takes over from {route}',
+  '原路由失败': 'Original route failed',
+  '→ {route} 接替': '→ {route} takes over',
+  '收尾中：{tool}': 'Wrapping up: {tool}',
+  '正在收口': 'Wrapping up',
+  '推理中': 'Reasoning',
+  '步数': 'Steps',
+  '{value} / {max} 步': '{value} / {max} steps',
+  '60% 提示收口 · 100% 锁定工具': '60% wrap-up nudge · 100% tool lock',
+  '有效工时': 'Active work',
+  '70% 锁工具': '70% tool lock',
+  '有效工时不含工具等待 · 70% 锁定工具':
+    'Active work excludes tool wait · 70% tool lock',
+  '步数已达上限，正在收口': 'Step budget reached; wrapping up',
+  '有效工时已达 70%，正在收口': 'Active work reached 70%; wrapping up',
+  '{steps} 步': '{steps} steps',
+  '打开 {label} 子会话': 'Open {label} child session',
+  '原路由 {label} 首步无输出（{reason}）':
+    'Original route {label} produced no output on its first step ({reason})',
+  '查看原路由轨迹': 'View original route trail',
+  '选择追问对象': 'Choose follow-up target',
+  '向 {label} 补充约束或追问（Enter 发送，Esc 取消）':
+    'Add constraints or follow up with {label} (Enter to send, Esc to cancel)',
+  '补充约束或追问本次评审（Enter 发送，Esc 取消）':
+    'Add constraints or follow up on this review (Enter to send, Esc to cancel)',
+  '输入追问内容': 'Enter follow-up text',
+  '发送中…': 'Sending…',
+  '发送追问': 'Send follow-up',
+  '取消': 'Cancel',
+  '裁决': 'Verdict',
+  '轨迹': 'Trail',
+  '任务单': 'Dispatch',
+  '重试': 'Retry',
+  '多轮追问': 'Multi-round follow-up',
+  '多轮评审': 'Multi-round review',
+  '评审进行中 · {stage}': 'Review in progress · {stage}',
+  '评审中断': 'Review interrupted',
+  '评审已收尾': 'Review wrapped up',
+  '评审完成 · 部分专家失败': 'Review complete · some experts failed',
+  '追问完成': 'Follow-up complete',
+  '评审完成': 'Review complete',
+  '刚刚': 'Just now',
+  '{count} 步': '{count} steps',
+  '{count} 次灾备': '{count} failover(s)',
+  '无法读取子会话轨迹': 'Could not read the child session trail',
+  '发送失败，内容已保留；可重试或打开子会话继续。':
+    'Send failed; your text is preserved. Retry or open the child session to continue.',
+  '{done}/{total} 位已产出结论{failed}':
+    '{done}/{total} expert(s) produced conclusions{failed}',
+  '，{count} 位失败': ', {count} failed',
+  '，其余未完成': ', the rest did not finish',
+  '；{stage}基于现有材料完成。': '; {stage} completed from the available material.',
+  '终裁': 'arbiter',
+  '汇总': 'summary',
+  '打开 {label} 会话': 'Open {label} session',
+  '打开{stage}会话': 'Open {stage} session',
+  '{count} 位专家': '{count} expert(s)',
+  '所属主会话：{title}': 'Parent session: {title}',
+  '其他会话': 'Other session',
+  '追问结论': 'Follow-up conclusion',
+  '裁决与指派单': 'Verdict & dispatch',
+  '展开完整指派单': 'Expand full dispatch',
+  '本轮未产出正式正文，以上为推理摘要兜底。':
+    'No formal prose was produced this round; the reasoning summary above is the fallback.',
+  '评审中断，未生成指派单；可查看轨迹排查原因。':
+    'Review interrupted; no dispatch was generated. Check the trail for the cause.',
+  '本次评审还没有可展示的正文。': 'This review has no displayable prose yet.',
+  '有专家已收尾但未产出正式正文，已保留推理摘要。':
+    'An expert wrapped up without formal prose; the reasoning summary is preserved.',
+  '评审详情': 'Review details',
+  '还没有可展示的裁决正文。': 'No verdict prose to display yet.',
+  '选择专家轨迹': 'Choose an expert trail',
+  '{label} 的结论': "{label}'s conclusion",
+  '修改文件': 'Modified files',
+  '这次子会话没有记录到工具调用。': 'This child session recorded no tool calls.',
+  '原始委派任务单': 'Original delegation prompt',
+  '复制任务单': 'Copy dispatch',
+  '没有记录到原始任务单。': 'No original dispatch was recorded.',
+  '提前收尾': 'Wrap up early',
+  '停止剩余取证，并用已产出的证据汇总。':
+    'Stop the remaining evidence work and summarize what has been produced.',
+  '收起追问': 'Hide follow-up',
+  '追问': 'Follow up',
+  '复制结论': 'Copy conclusion',
+  '复制指派单': 'Copy dispatch',
+  '重新发起': 'Start again',
+  '收起详情': 'Hide details',
+  '查看详情与轨迹': 'View details & trail',
+  '查看轨迹': 'View trail',
+
+  '{count} 分钟前': '{count} min ago',
+  '今天 {time}': 'Today {time}',
+  '复制': 'Copy',
+  '复制失败，请手动选择文本': 'Copy failed; select the text manually',
+  '确认收尾': 'Confirm wrap-up',
+  '收尾中…': 'Wrapping up…',
+  '确认': 'Confirm',
+  '改动自动保存': 'Changes save automatically',
+  '正在同步…': 'Syncing…',
+  '已同步{time}': 'Synced{time}',
+  '关闭提示': 'Dismiss',
+  '未连接到 DSH 宿主': 'Not connected to the DSH host',
+  '暂时无法读取评审进度或同步设置，请确认宿主服务运行中。':
+    "Can't read review progress or sync settings right now. Make sure the host service is running.",
+  '重新连接': 'Reconnect',
+  '无法读取阵容与评审进度。连接恢复后会自动刷新；已保存的本地阵容不会丢失。':
+    "Can't read the roster or review progress. They refresh automatically when the connection recovers; your saved local roster is not lost.",
+  '已锁工具': 'Tools locked',
+  '已触发收口锁': 'Wrap-up lock engaged',
+
+  '请求超时，请稍后重试': 'Request timed out; try again shortly',
+  '互审': 'Review',
+  '历史会话': 'Past session',
+};
+
+/** Chinese dictionary is the key-set source of truth (identity values). */
+const ZH = Object.freeze(
+  Object.fromEntries(Object.keys(EN).map((key) => [key, key])),
+);
+const EN_DICT = Object.freeze(EN);
+
+const I18nContext = React.createContext ? React.createContext(null) : null;
+
+function formatTemplate(template, params) {
+  const source = String(template ?? '');
+  if (!params || typeof params !== 'object') return source;
+  return source.replace(/\{(\w+)\}/g, (match, key) =>
+    Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : match,
+  );
+}
+
+/** Build the translate function bound to this plugin's namespace. */
+function createTranslator(locale) {
+  let bound = null;
+  try {
+    if (locale && typeof locale.bind === 'function') bound = locale.bind(I18N_NS);
+  } catch {
+    bound = null;
+  }
+  return (key, params) => {
+    if (bound) {
+      try {
+        return bound(key, params);
+      } catch {
+        /* fall through to the local template */
+      }
+    }
+    return formatTemplate(key, params);
+  };
+}
+
+let defaultTranslator = (key, params) => formatTemplate(key, params);
+
+function setDefaultTranslator(translator) {
+  defaultTranslator = typeof translator === 'function' ? translator : defaultTranslator;
+}
+
+/** Translate outside a React tree (errors created in host-facing helpers). */
+function translate(key, params) {
+  return defaultTranslator(key, params);
+}
+
+/** Translate inside a slot-rendered tree; the provider carries the live `t`. */
+function useT() {
+  const inherited = I18nContext && React.useContext ? React.useContext(I18nContext) : null;
+  return inherited || defaultTranslator;
+}
+
+function I18nProvider({ t, children }) {
+  if (!I18nContext) return children;
+  return h(I18nContext.Provider, { value: typeof t === 'function' ? t : defaultTranslator }, children);
+}
+
+/**
+ * Register this plugin's dictionaries with DSH's locale service. The caller
+ * owns the returned disposer through `ctx.effect`.
+ */
+function registerI18n(ctx) {
+  if (!ctx || !ctx.locale || typeof ctx.locale.register !== 'function') return () => {};
+  return ctx.locale.register(I18N_NS, { zh: ZH, en: EN_DICT });
+}
+
 /* ═══ src/client/host.js ═══ */
 const STORAGE_SLOT = 'expert-panel-ui-state-v3';
 
@@ -1535,7 +1960,7 @@ async function callHostApi(path, method = 'GET', body, timeoutMs = 12000) {
     }
     return data;
   } catch (error) {
-    if (error?.name === 'AbortError') throw new Error('请求超时，请稍后重试');
+    if (error?.name === 'AbortError') throw new Error(translate('请求超时，请稍后重试'));
     throw error;
   } finally {
     clearTimeout(timer);
@@ -2103,14 +2528,21 @@ function formatClock(ts) {
   }
 }
 
-function formatRelative(ts) {
+function template(t, key, params) {
+  if (typeof t === 'function') return t(key, params);
+  return String(key).replace(/\{(\w+)\}/g, (match, name) =>
+    params && Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
+  );
+}
+
+function formatRelative(ts, t) {
   if (!Number.isFinite(ts) || ts <= 0) return '';
   const diff = Date.now() - ts;
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 60_000) return template(t, '刚刚');
+  if (diff < 3_600_000) return template(t, '{count} 分钟前', { count: Math.floor(diff / 60_000) });
   const date = new Date(ts);
   const today = new Date();
-  if (date.toDateString() === today.toDateString()) return `今天 ${formatClock(ts)}`;
+  if (date.toDateString() === today.toDateString()) return template(t, '今天 {time}', { time: formatClock(ts) });
   return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${formatClock(ts)}`;
 }
 
@@ -2120,9 +2552,9 @@ function shortCwd(cwd) {
   return parts.slice(-2).join('/');
 }
 
-function shortRoute(route) {
+function shortRoute(route, t) {
   const text = String(route || '');
-  if (!text) return '未配置';
+  if (!text) return template(t, '未配置');
   const parts = text.split('/');
   return parts.length > 1 ? parts.slice(-2).join('/') : text;
 }
@@ -2449,7 +2881,10 @@ function Button({
   );
 }
 
-function CopyButton({ text, label = '复制', copiedLabel = '已复制', variant = 'ghost', size = 'sm', toast, toastMessage, className, title }) {
+function CopyButton({ text, label, copiedLabel, variant = 'ghost', size = 'sm', toast, toastMessage, className, title }) {
+  const t = useT();
+  const resolvedLabel = label || t('复制');
+  const resolvedCopiedLabel = copiedLabel || t('已复制');
   const [copied, setCopied] = React.useState(false);
   const timerRef = React.useRef(0);
   const mountedRef = React.useRef(true);
@@ -2473,7 +2908,7 @@ function CopyButton({ text, label = '复制', copiedLabel = '已复制', variant
       }, 1600);
       if (toastMessage && toast) toast.show(toastMessage, 'ok');
     } else if (toast) {
-      toast.show('复制失败，请手动选择文本', 'warn');
+      toast.show(t('复制失败，请手动选择文本'), 'warn');
     }
   };
 
@@ -2483,15 +2918,15 @@ function CopyButton({ text, label = '复制', copiedLabel = '已复制', variant
     size,
     className: ['ep-copy-btn', copied ? 'ep-copy-btn-ok' : '', className].filter(Boolean).join(' '),
     onClick,
-    title: title || (copied ? copiedLabel : label),
-    ariaLabel: copied ? copiedLabel : label,
+    title: title || (copied ? resolvedCopiedLabel : resolvedLabel),
+    ariaLabel: copied ? resolvedCopiedLabel : resolvedLabel,
     iconNode: h(
       'span',
       { className: `ep-morph-icon${copied ? ' ep-morph-icon-done' : ''}`, style: { width: iconSize, height: iconSize }, 'aria-hidden': true },
       h(Icon, { name: 'copy', size: iconSize, className: 'ep-morph-a' }),
       h(Icon, { name: 'check', size: iconSize, className: 'ep-morph-b' }),
     ),
-    children: copied ? copiedLabel : label,
+    children: copied ? resolvedCopiedLabel : resolvedLabel,
   });
 }
 
@@ -2770,7 +3205,9 @@ function StatusDot({ status }) {
   return h('span', { className: `ep-status-dot ep-status-${status || 'completed'}`, 'aria-hidden': true });
 }
 
-function ConfirmButton({ label, confirmLabel = '确认收尾', onConfirm, busy, icon = 'stop', size = 'sm', title }) {
+function ConfirmButton({ label, confirmLabel, onConfirm, busy, icon = 'stop', size = 'sm', title }) {
+  const t = useT();
+  const resolvedConfirmLabel = confirmLabel || t('确认收尾');
   const [armed, setArmed] = React.useState(false);
   const timerRef = React.useRef(0);
   const wrapRef = React.useRef(null);
@@ -2829,14 +3266,14 @@ function ConfirmButton({ label, confirmLabel = '确认收尾', onConfirm, busy, 
       loading: busy,
       onClick: () => setArmed(true),
       title,
-      children: busy ? '收尾中…' : label,
+      children: busy ? t('收尾中…') : label,
     });
   }
 
   return h(
     'span',
-    { ref: wrapRef, className: 'ep-confirm-wrap', role: 'group', 'aria-label': confirmLabel },
-    h('span', { className: 'ep-confirm-copy' }, confirmLabel),
+    { ref: wrapRef, className: 'ep-confirm-wrap', role: 'group', 'aria-label': resolvedConfirmLabel },
+    h('span', { className: 'ep-confirm-copy' }, resolvedConfirmLabel),
     h(Button, {
       variant: 'danger-solid',
       size: 'sm',
@@ -2846,45 +3283,47 @@ function ConfirmButton({ label, confirmLabel = '确认收尾', onConfirm, busy, 
         disarm(false);
         onConfirm();
       },
-      children: '确认',
+      children: t('确认'),
     }),
     h(Button, {
       buttonRef: cancelRef,
       variant: 'ghost',
       size: 'sm',
       onClick: () => disarm(true),
-      children: '取消',
+      children: t('取消'),
     }),
     h('span', { className: 'ep-confirm-timer', 'aria-hidden': true }),
   );
 }
 
 function SaveStatusPill({ state, onRetry }) {
+  const t = useT();
   const status = state?.status || 'idle';
   if (status === 'idle') {
-    return h('span', { key: 'idle', className: 'ep-save-pill ep-save-idle' }, '改动自动保存');
+    return h('span', { key: 'idle', className: 'ep-save-pill ep-save-idle' }, t('改动自动保存'));
   }
   if (status === 'saving') {
-    return h('span', { key: 'saving', className: 'ep-save-pill ep-save-saving ep-pill-swap', role: 'status', 'aria-live': 'polite' }, h(Spinner, { size: 12 }), '正在同步…');
+    return h('span', { key: 'saving', className: 'ep-save-pill ep-save-saving ep-pill-swap', role: 'status', 'aria-live': 'polite' }, h(Spinner, { size: 12 }), t('正在同步…'));
   }
   if (status === 'error') {
     return h(
       'span',
       { key: `error-${state.at || 0}`, className: 'ep-save-pill ep-save-error ep-nudge', role: 'status', 'aria-live': 'polite' },
       h(Icon, { name: 'alert', size: 12 }),
-      h('span', { title: state.error }, '同步失败'),
-      h('button', { type: 'button', className: 'ep-save-retry', onClick: onRetry }, '重试'),
+      h('span', { title: state.error }, t('同步失败')),
+      h('button', { type: 'button', className: 'ep-save-retry', onClick: onRetry }, t('重试')),
     );
   }
   return h(
     'span',
     { key: `saved-${state.at || 0}`, className: 'ep-save-pill ep-save-ok ep-pill-swap', role: 'status', 'aria-live': 'polite' },
     h(Icon, { name: 'check', size: 12, className: 'ep-pop-in' }),
-    `已同步${state.at ? ` · ${formatClock(state.at)}` : ''}`,
+    t('已同步{time}', { time: state.at ? ` · ${formatClock(state.at)}` : '' }),
   );
 }
 
 function Toast({ toast, onDismiss, onPause, onResume }) {
+  const t = useT();
   if (!toast) return null;
   const tone = toast.tone || 'info';
   const icon = tone === 'error' || tone === 'warn' ? 'alert' : tone === 'ok' ? 'check' : 'spark';
@@ -2902,11 +3341,12 @@ function Toast({ toast, onDismiss, onPause, onResume }) {
     },
     h(Icon, { name: icon, size: 15 }),
     h('span', { className: 'ep-toast-text' }, toast.text),
-    h(IconButton, { icon: 'x', label: '关闭提示', onClick: onDismiss, size: 13 }),
+    h(IconButton, { icon: 'x', label: t('关闭提示'), onClick: onDismiss, size: 13 }),
   );
 }
 
 function ConnectionBanner({ status, error, onRetry }) {
+  const t = useT();
   const offline = status === 'offline';
   return h(
     Collapse,
@@ -2915,20 +3355,21 @@ function ConnectionBanner({ status, error, onRetry }) {
       'div',
       { className: 'ep-connection', role: 'status' },
       h(Icon, { name: 'alert', size: 15 }),
-      h('div', { className: 'ep-connection-copy' }, h('strong', null, '未连接到 DSH 宿主'), h('span', null, error || '暂时无法读取评审进度或同步设置，请确认宿主服务运行中。')),
-      h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: onRetry, children: '重新连接' }),
+      h('div', { className: 'ep-connection-copy' }, h('strong', null, t('未连接到 DSH 宿主')), h('span', null, error || t('暂时无法读取评审进度或同步设置，请确认宿主服务运行中。'))),
+      h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: onRetry, children: t('重新连接') }),
     ),
   );
 }
 
 function DisconnectedState({ error, onRetry }) {
+  const t = useT();
   return h(
     'section',
     { className: 'ep-empty-history ep-rise' },
     h('div', { className: 'ep-empty-history-icon ep-empty-history-icon-error' }, h(Icon, { name: 'alert', size: 22 })),
-    h('h3', null, '未连接到 DSH 宿主'),
-    h('p', null, error || '无法读取阵容与评审进度。连接恢复后会自动刷新；已保存的本地阵容不会丢失。'),
-    h('div', { className: 'ep-empty-history-actions' }, h(Button, { variant: 'primary', size: 'sm', icon: 'refresh', onClick: onRetry, children: '重新连接' })),
+    h('h3', null, t('未连接到 DSH 宿主')),
+    h('p', null, error || t('无法读取阵容与评审进度。连接恢复后会自动刷新；已保存的本地阵容不会丢失。')),
+    h('div', { className: 'ep-empty-history-actions' }, h(Button, { variant: 'primary', size: 'sm', icon: 'refresh', onClick: onRetry, children: t('重新连接') })),
   );
 }
 
@@ -2940,7 +3381,9 @@ function Skeleton({ lines = 3, className }) {
   );
 }
 
-function Meter({ label, value, max, marker, locked, tone, formatValue, hint, lockLabel = '已锁工具' }) {
+function Meter({ label, value, max, marker, locked, tone, formatValue, hint, lockLabel }) {
+  const t = useT();
+  const resolvedLockLabel = lockLabel || t('已锁工具');
   const safeMax = Number(max) > 0 ? Number(max) : 1;
   const safeValue = Math.max(0, Number(value) || 0);
   const ratio = Math.min(1, safeValue / safeMax);
@@ -2952,7 +3395,7 @@ function Meter({ label, value, max, marker, locked, tone, formatValue, hint, loc
       { className: 'ep-meter-head' },
       h('span', { className: 'ep-meter-label' }, label),
       h('span', { className: 'ep-meter-value' }, formatValue ? formatValue(safeValue, safeMax) : `${Math.round(safeValue)} / ${Math.round(safeMax)}`),
-      locked ? h('span', { className: 'ep-meter-lock', title: hint || '已触发收口锁' }, h(Icon, { name: 'lock', size: 11 }), lockLabel) : null,
+      locked ? h('span', { className: 'ep-meter-lock', title: hint || t('已触发收口锁') }, h(Icon, { name: 'lock', size: 11 }), resolvedLockLabel) : null,
     ),
     h(
       'div',
@@ -3119,28 +3562,30 @@ const Markdown = memoize(function Markdown({ text, className }) {
 
 /* ═══ src/client/settings-view.js ═══ */
 function CatalogEmpty({ status, error, onReload, compact }) {
+  const t = useT();
   const title =
     status === 'unavailable'
-      ? '宿主没有提供模型目录'
+      ? t('宿主没有提供模型目录')
       : status === 'error'
-        ? '宿主模型目录读取失败'
-        : '宿主还没有返回任何模型';
+        ? t('宿主模型目录读取失败')
+        : t('宿主还没有返回任何模型');
   const desc =
     status === 'unavailable'
-      ? '需要宿主启用 @deepseek-ai/dsh-client-ui-model-selection。启用后这里会自动列出与新会话窗口同源的模型。'
+      ? t('需要宿主启用 @deepseek-ai/dsh-client-ui-model-selection。启用后这里会自动列出与新会话窗口同源的模型。')
       : status === 'error'
-        ? error || '修好 DSH 的 provider 配置后，点「重新加载模型目录」。'
-        : '先在 DSH 设置里配置 provider / 模型凭据，再回来点「重新加载模型目录」。';
+        ? error || t('修好 DSH 的 provider 配置后，点「重新加载模型目录」。')
+        : t('先在 DSH 设置里配置 provider / 模型凭据，再回来点「重新加载模型目录」。');
   return h(
     'div',
     { className: `ep-catalog-empty${compact ? ' ep-catalog-empty-compact' : ''}` },
     h(Icon, { name: 'alert', size: 15 }),
     h('div', { className: 'ep-catalog-copy' }, h('strong', null, title), h('span', null, desc)),
-    onReload ? h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: onReload, children: '重新加载模型目录' }) : null,
+    onReload ? h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: onReload, children: t('重新加载模型目录') }) : null,
   );
 }
 
 function EmptyRoster({ hostCatalog, onConfigure, onReload, arbiterEnabled = true, hasSwitchedTab = false }) {
+  const t = useT();
   const modelCount = Array.isArray(hostCatalog.groups)
     ? hostCatalog.groups.reduce((acc, group) => acc + (Array.isArray(group.models) ? group.models.length : 0), 0)
     : 0;
@@ -3148,17 +3593,17 @@ function EmptyRoster({ hostCatalog, onConfigure, onReload, arbiterEnabled = true
     'section',
     { className: `ep-empty-roster${hasSwitchedTab ? ' ep-view-from-left' : ' ep-rise'}` },
     h('div', { className: 'ep-empty-mark' }, h(Icon, { name: 'logo', size: 30 })),
-    h('h2', { className: 'ep-empty-title' }, '先组一支能互相挑刺的队伍'),
+    h('h2', { className: 'ep-empty-title' }, t('先组一支能互相挑刺的队伍')),
     h(
       'p',
       { className: 'ep-empty-text' },
-      '至少选 1 位取证专家。系统会自动编排 ',
-      h('span', { className: 'ep-nowrap' }, '① 独立取证'),
+      t('至少选 1 位取证专家。系统会自动编排 '),
+      h('span', { className: 'ep-nowrap' }, t('① 独立取证')),
       ' → ',
-      h('span', { className: 'ep-nowrap' }, '② 交叉互审'),
-      arbiterEnabled ? ' → ' : '（终裁已关闭）',
-      arbiterEnabled ? h('span', { className: 'ep-nowrap' }, '③ 终裁定稿') : null,
-      '。',
+      h('span', { className: 'ep-nowrap' }, t('② 交叉互审')),
+      arbiterEnabled ? ' → ' : t('（终裁已关闭）'),
+      arbiterEnabled ? h('span', { className: 'ep-nowrap' }, t('③ 终裁定稿')) : null,
+      t('。'),
     ),
     h(
       'div',
@@ -3171,17 +3616,17 @@ function EmptyRoster({ hostCatalog, onConfigure, onReload, arbiterEnabled = true
           h(
             'div',
             { className: 'ep-cold-copy' },
-            h('strong', null, stage.title),
+            h('strong', null, t(stage.title)),
             h(
               'span',
               null,
               index === 0
-                ? '选 2–3 位不同模型，盲区更少'
+                ? t('选 2–3 位不同模型，盲区更少')
                 : index === 1
-                  ? '默认由第一位取证专家承担'
+                  ? t('默认由第一位取证专家承担')
                   : arbiterEnabled
-                    ? '终裁可在设置关闭，只跑前两轮'
-                    : '已关闭，只跑前两轮',
+                    ? t('终裁可在设置关闭，只跑前两轮')
+                    : t('已关闭，只跑前两轮'),
             ),
           ),
         ),
@@ -3190,17 +3635,17 @@ function EmptyRoster({ hostCatalog, onConfigure, onReload, arbiterEnabled = true
     h(
       'div',
       { className: 'ep-empty-actions' },
-      h(Button, { variant: 'primary', size: 'lg', icon: 'users', onClick: onConfigure, children: '选择专家阵容' }),
+      h(Button, { variant: 'primary', size: 'lg', icon: 'users', onClick: onConfigure, children: t('选择专家阵容') }),
       hostCatalog.status === 'loading'
-        ? h('span', { className: 'ep-empty-hint' }, h(Spinner, { size: 12 }), '正在读取宿主模型目录…')
+        ? h('span', { className: 'ep-empty-hint' }, h(Spinner, { size: 12 }), t('正在读取宿主模型目录…'))
         : hostCatalog.status === 'ready' && modelCount > 0
-          ? h('span', { className: 'ep-empty-hint' }, h(Icon, { name: 'check', size: 12 }), `已发现 ${modelCount} 个可选模型`)
+          ? h('span', { className: 'ep-empty-hint' }, h(Icon, { name: 'check', size: 12 }), t('已发现 {count} 个可选模型', { count: modelCount }))
           : null,
     ),
     hostCatalog.status !== 'loading' && modelCount === 0
       ? h(CatalogEmpty, { status: hostCatalog.status, error: hostCatalog.error, onReload, compact: true })
       : null,
-    h('p', { className: 'ep-empty-trust' }, h(Icon, { name: 'shield', size: 12 }), '仓库不预置任何模型；未配置时 /expert 与 @专家 都不会启动。'),
+    h('p', { className: 'ep-empty-trust' }, h(Icon, { name: 'shield', size: 12 }), t('仓库不预置任何模型；未配置时 /expert 与 @专家 都不会启动。')),
   );
 }
 
@@ -3215,6 +3660,7 @@ function SectionHead({ index, title, desc, meta }) {
 }
 
 function ModelRow({ model, selected, order, selectedCount, disabled, onToggle, onPromote }) {
+  const t = useT();
   const [refused, setRefused] = React.useState(false);
   const timerRef = React.useRef(0);
   const rafRef = React.useRef(0);
@@ -3254,7 +3700,7 @@ function ModelRow({ model, selected, order, selectedCount, disabled, onToggle, o
         'aria-disabled': disabled || undefined,
         className: 'ep-roster-row',
         onClick: handleClick,
-        title: disabled ? '至少保留 1 位取证专家' : selected ? '点击移出取证阵容' : '点击加入取证阵容',
+        title: disabled ? t('至少保留 1 位取证专家') : selected ? t('点击移出取证阵容') : t('点击加入取证阵容'),
       },
       h('span', { className: 'ep-roster-check', 'aria-hidden': true }, h(Icon, { name: 'check', size: 12, className: 'ep-roster-check-icon' })),
       h(
@@ -3267,16 +3713,16 @@ function ModelRow({ model, selected, order, selectedCount, disabled, onToggle, o
         ? h(
             'span',
             { className: 'ep-roster-tail' },
-            disabled ? h('span', { className: `ep-roster-lock${refused ? ' ep-roster-lock-warn' : ''}` }, '至少保留 1 位') : null,
-            h('span', { key: order, className: 'ep-roster-order ep-pop-in', title: '顺序决定默认互审/终裁与灾备优先级' }, `#${order + 1}`),
+            disabled ? h('span', { className: `ep-roster-lock${refused ? ' ep-roster-lock-warn' : ''}` }, t('至少保留 1 位')) : null,
+            h('span', { key: order, className: 'ep-roster-order ep-pop-in', title: t('顺序决定默认互审/终裁与灾备优先级') }, `#${order + 1}`),
           )
         : null,
     ),
     canPromote
       ? h(IconButton, {
           icon: 'arrowUp',
-          label: `将 ${model.label} 上移至 #${order}`,
-          title: `上移至 #${order}（提升默认互审/终裁与灾备优先级）`,
+          label: t('将 {label} 上移至 #{order}', { label: model.label, order }),
+          title: t('上移至 #{order}（提升默认互审/终裁与灾备优先级）', { order }),
           onClick: () => onPromote(model),
           size: 13,
           className: 'ep-roster-promote',
@@ -3286,6 +3732,7 @@ function ModelRow({ model, selected, order, selectedCount, disabled, onToggle, o
 }
 
 function RosterSection({ cfg, hostCatalog, modelOptions, modelGroups, onSave, searchRef }) {
+  const t = useT();
   const [query, setQuery] = React.useState('');
   const selectedKeys = React.useMemo(() => (cfg.panelists || []).map(expertKey).filter(Boolean), [cfg.panelists]);
   const selectedCount = selectedKeys.length;
@@ -3302,7 +3749,7 @@ function RosterSection({ cfg, hostCatalog, modelOptions, modelGroups, onSave, se
     const needle = query.trim().toLowerCase();
     const matches = (model) => !needle || `${model.label} ${model.provider}/${model.model}`.toLowerCase().includes(needle);
     const stale = staleModels.filter(matches);
-    const groups = stale.length > 0 ? [{ id: '__stale', label: '当前配置（宿主目录里没有）', models: stale }] : [];
+    const groups = stale.length > 0 ? [{ id: '__stale', label: t('当前配置（宿主目录里没有）'), models: stale }] : [];
     if (!needle) return [...groups, ...modelGroups];
     return [
       ...groups,
@@ -3310,14 +3757,14 @@ function RosterSection({ cfg, hostCatalog, modelOptions, modelGroups, onSave, se
         .map((group) => ({ ...group, models: group.models.filter(matches) }))
         .filter((group) => group.models.length > 0),
     ];
-  }, [modelGroups, query, staleModels]);
+  }, [modelGroups, query, staleModels, t]);
 
-  const toggle = (model) => {
+  const toggle = (model, { allowEmpty = false } = {}) => {
     const key = `${model.provider}/${model.model}`;
     const current = Array.isArray(cfg.panelists) ? [...cfg.panelists] : [];
     const index = current.findIndex((expert) => expertKey(expert) === key);
     if (index >= 0) {
-      if (current.length <= 1) return;
+      if (current.length <= 1 && !allowEmpty) return;
       current.splice(index, 1);
     } else {
       current.push({ label: model.label, provider: model.provider, model: model.model });
@@ -3341,7 +3788,7 @@ function RosterSection({ cfg, hostCatalog, modelOptions, modelGroups, onSave, se
     h(
       'div',
       { className: 'ep-roster-toolbar' },
-      h('span', { className: 'ep-roster-count', 'aria-live': 'polite' }, `${selectedCount} 位取证 · 并行`),
+      h('span', { className: 'ep-roster-count', 'aria-live': 'polite' }, t('{count} 位取证 · 并行', { count: selectedCount })),
       modelOptions.length > 6
         ? h(
             'label',
@@ -3351,7 +3798,7 @@ function RosterSection({ cfg, hostCatalog, modelOptions, modelGroups, onSave, se
               ref: searchRef,
               type: 'search',
               value: query,
-              placeholder: '搜索模型或 provider',
+              placeholder: t('搜索模型或 provider'),
               onChange: (event) => setQuery(event.target.value),
               onKeyDown: (event) => {
                 if (event.key === 'Escape' && query) {
@@ -3359,11 +3806,11 @@ function RosterSection({ cfg, hostCatalog, modelOptions, modelGroups, onSave, se
                   setQuery('');
                 }
               },
-              'aria-label': '搜索模型或 provider',
+              'aria-label': t('搜索模型或 provider'),
             }),
             h(IconButton, {
               icon: 'x',
-              label: '清除搜索',
+              label: t('清除搜索'),
               onClick: () => {
                 setQuery('');
                 focusSafely(searchRef?.current);
@@ -3380,7 +3827,7 @@ function RosterSection({ cfg, hostCatalog, modelOptions, modelGroups, onSave, se
       : modelOptions.length === 0 && staleModels.length === 0
         ? h(CatalogEmpty, { status: hostCatalog.status, error: hostCatalog.error, onReload: hostCatalog.reload })
         : filteredGroups.length === 0
-          ? h('div', { className: 'ep-roster-empty' }, '没有匹配的模型。')
+          ? h('div', { className: 'ep-roster-empty' }, t('没有匹配的模型。'))
           : h(
               React.Fragment,
               null,
@@ -3396,8 +3843,18 @@ function RosterSection({ cfg, hostCatalog, modelOptions, modelGroups, onSave, se
                       const key = `${model.provider}/${model.model}`;
                       const order = selectedKeys.indexOf(key);
                       const selected = order >= 0;
-                      const disabled = selected && selectedCount <= 1;
-                      return h(ModelRow, { key, model, selected, order, selectedCount, disabled, onToggle: toggle, onPromote: promote });
+                      const stale = group.id === '__stale';
+                      const disabled = selected && selectedCount <= 1 && !stale;
+                      return h(ModelRow, {
+                        key,
+                        model,
+                        selected,
+                        order,
+                        selectedCount,
+                        disabled,
+                        onToggle: stale ? (item) => toggle(item, { allowEmpty: true }) : toggle,
+                        onPromote: stale ? undefined : promote,
+                      });
                     }),
                   ),
                 ),
@@ -3406,11 +3863,12 @@ function RosterSection({ cfg, hostCatalog, modelOptions, modelGroups, onSave, se
                 ? h(CatalogEmpty, { status: hostCatalog.status, error: hostCatalog.error, onReload: hostCatalog.reload, compact: true })
                 : null,
             ),
-    h('p', { className: 'ep-roster-note' }, '未勾选的模型不参与独立取证；勾选多位时可点 ↑ 调整 #1 优先级。至少保留 1 位取证专家。'),
+    h('p', { className: 'ep-roster-note' }, t('未勾选的模型不参与独立取证；勾选多位时可点 ↑ 调整 #1 优先级。至少保留 1 位取证专家。')),
   );
 }
 
 function RolePicker({ title, desc, icon, expert, firstPanelist, modelOptions, modelGroups, onSave, allowAuto, auto, autoLabel, emptyLabel, disabled }) {
+  const t = useT();
   const route = expertKey(expert);
   const isAuto = Boolean(allowAuto && (auto === true || (auto === undefined && firstPanelist && firstPanelist.provider && sameRoute(expert, firstPanelist))));
   const value = isAuto ? '' : route;
@@ -3470,11 +3928,17 @@ function RolePicker({ title, desc, icon, expert, firstPanelist, modelOptions, mo
             onChange: (event) => pick(event.target.value),
           },
           catalogEmpty
-            ? h('option', { value: '' }, '等待宿主提供模型目录…')
+            ? h('option', { value: '' }, t('等待宿主提供模型目录…'))
             : allowAuto
-              ? h('option', { value: '' }, autoLabel || '跟随第一位取证专家')
-              : h('option', { value: '' }, emptyLabel || '不指定'),
-          route && !listed ? h('option', { value: route }, `${expert.label || route}（当前配置，宿主目录里没有）`) : null,
+              ? h('option', { value: '' }, autoLabel || t('跟随第一位取证专家'))
+              : h('option', { value: '' }, emptyLabel || t('不指定')),
+          route && !listed
+            ? h(
+                'option',
+                { value: route, disabled: true },
+                t('{label}（当前配置，宿主目录里没有）', { label: expert.label || route }),
+              )
+            : null,
           ...modelGroups.map((group) =>
             h(
               'optgroup',
@@ -3495,18 +3959,22 @@ function RolePicker({ title, desc, icon, expert, firstPanelist, modelOptions, mo
                 className: 'ep-select ep-select-sm',
                 value: expert?.reasoningEffort || '',
                 disabled: selectDisabled,
-                'aria-label': `${title}推理档位`,
+                'aria-label': t('{title}推理档位', { title }),
                 onChange: (event) => setEffort(event.target.value || undefined),
               },
-              h('option', { value: '' }, '推理：默认'),
+              h('option', { value: '' }, t('推理：默认')),
               ...efforts.map((effort) => {
                 const eid = typeof effort === 'object' && effort !== null ? effort.id : effort;
                 const ename = typeof effort === 'object' && effort !== null && effort.name ? String(effort.name) : String(eid);
-                return h('option', { key: String(eid), value: String(eid) }, `推理：${ename}`);
+                return h('option', { key: String(eid), value: String(eid) }, t('推理：{name}', { name: ename }));
               }),
               expert?.reasoningEffort &&
                 !efforts.some((effort) => (typeof effort === 'object' && effort !== null ? effort.id : effort) === expert.reasoningEffort)
-                ? h('option', { value: expert.reasoningEffort }, `推理：${expert.reasoningEffort}（当前值）`)
+                ? h(
+                    'option',
+                    { value: expert.reasoningEffort, disabled: true },
+                    t('推理：{effort}（当前值）', { effort: expert.reasoningEffort }),
+                  )
                 : null,
             ),
             h(Icon, { name: 'chevron', size: 13, className: 'ep-select-chevron' }),
@@ -3517,19 +3985,23 @@ function RolePicker({ title, desc, icon, expert, firstPanelist, modelOptions, mo
       'p',
       { className: 'ep-role-hint' },
       isAuto && firstPanelist
-        ? `当前自动使用：${firstPanelist.label}（${routeOf(firstPanelist, '未配置')}）`
+        ? t('当前自动使用：{label}（{route}）', {
+            label: firstPanelist.label,
+            route: routeOf(firstPanelist, t('未配置')),
+          })
         : isAuto
-          ? '还没有取证阵容；先在 ① 里选至少 1 位。'
+          ? t('还没有取证阵容；先在 ① 里选至少 1 位。')
           : route
-            ? `当前：${routeOf(expert, '未配置')}`
+            ? t('当前：{route}', { route: routeOf(expert, t('未配置')) })
             : allowAuto
-              ? '还没有取证阵容；先在 ① 里选至少 1 位。'
-              : '不指定时，指派单会写「当前会话模型」。',
+              ? t('还没有取证阵容；先在 ① 里选至少 1 位。')
+              : t('不指定时，指派单会写「当前会话模型」。'),
     ),
   );
 }
 
 function BudgetControl({ cfg, onSave }) {
+  const t = useT();
   const steps = cfg.maxStepsPerExpert || BUDGET.DEFAULT_STEPS;
   const timeout = cfg.expertTimeoutSeconds || BUDGET.DEFAULT_TIMEOUT_S;
   const stepChoices = BUDGET.STEP_PRESETS.includes(steps) ? BUDGET.STEP_PRESETS : [...BUDGET.STEP_PRESETS, steps].sort((a, b) => a - b);
@@ -3543,7 +4015,7 @@ function BudgetControl({ cfg, onSave }) {
     h(
       'div',
       { className: 'ep-budget-item' },
-      h('div', { className: 'ep-budget-title' }, `单次专家步数预算 · 当前 ${steps} 步`),
+      h('div', { className: 'ep-budget-title' }, t('单次专家步数预算 · 当前 {steps} 步', { steps })),
       h(
         'div',
         { className: 'ep-chips' },
@@ -3557,7 +4029,7 @@ function BudgetControl({ cfg, onSave }) {
               onClick: () => onSave({ ...cfg, maxStepsPerExpert: value }),
               'aria-pressed': steps === value,
             },
-            `${value} 步`,
+            t('{value} 步', { value }),
           ),
         ),
       ),
@@ -3567,17 +4039,17 @@ function BudgetControl({ cfg, onSave }) {
         h(
           'div',
           { className: 'ep-budget-bar' },
-          h('span', { className: 'ep-budget-marker', style: { left: nudgePct }, title: `${nudgePct} 开始提示收口` }),
-          h('span', { className: 'ep-budget-marker ep-budget-marker-lock', style: { left: '100%' }, title: '100% 锁定工具' }),
+          h('span', { className: 'ep-budget-marker', style: { left: nudgePct }, title: t('{percent}% 开始提示收口', { percent: nudgePct }) }),
+          h('span', { className: 'ep-budget-marker ep-budget-marker-lock', style: { left: '100%' }, title: t('100% 锁定工具') }),
         ),
-        h('div', { className: 'ep-budget-legend' }, h('span', null, '0'), h('span', { className: 'ep-budget-legend-nudge' }, `${nudgePct} 提示收口`), h('span', { className: 'ep-budget-legend-lock' }, '100% 锁工具')),
+        h('div', { className: 'ep-budget-legend' }, h('span', null, '0'), h('span', { className: 'ep-budget-legend-nudge' }, t('{percent}% 提示收口', { percent: nudgePct })), h('span', { className: 'ep-budget-legend-lock' }, t('100% 锁工具'))),
       ),
-      h('p', { className: 'ep-budget-hint' }, `达到 ${nudgePct} 时注入收口提示；达到 100% 时锁定取证类工具，只允许输出结论。`),
+      h('p', { className: 'ep-budget-hint' }, t('达到 {percent}% 时注入收口提示；达到 100% 时锁定取证类工具，只允许输出结论。', { percent: nudgePct })),
     ),
     h(
       'div',
       { className: 'ep-budget-item' },
-      h('div', { className: 'ep-budget-title' }, `单次有效工时上限 · 当前 ${Math.round(timeout / 60)} 分钟`),
+      h('div', { className: 'ep-budget-title' }, t('单次有效工时上限 · 当前 {minutes} 分钟', { minutes: Math.round(timeout / 60) })),
       h(
         'div',
         { className: 'ep-chips' },
@@ -3591,7 +4063,7 @@ function BudgetControl({ cfg, onSave }) {
               onClick: () => onSave({ ...cfg, expertTimeoutSeconds: value }),
               'aria-pressed': timeout === value,
             },
-            `${Math.round(value / 60)} 分钟`,
+            t('{minutes} 分钟', { minutes: Math.round(value / 60) }),
           ),
         ),
       ),
@@ -3601,21 +4073,35 @@ function BudgetControl({ cfg, onSave }) {
         h(
           'div',
           { className: 'ep-budget-bar ep-budget-bar-time' },
-          h('span', { className: 'ep-budget-marker ep-budget-marker-lock', style: { left: lockPct }, title: `有效工时 ${lockPct} 锁定工具` }),
+          h('span', { className: 'ep-budget-marker ep-budget-marker-lock', style: { left: lockPct }, title: t('有效工时 {percent}% 锁定工具', { percent: lockPct }) }),
         ),
-        h('div', { className: 'ep-budget-legend' }, h('span', null, '0'), h('span', { className: 'ep-budget-legend-lock' }, `${lockPct} 锁工具`), h('span', null, '100%')),
+        h('div', { className: 'ep-budget-legend' }, h('span', null, '0'), h('span', { className: 'ep-budget-legend-lock' }, t('{percent}% 锁工具', { percent: lockPct })), h('span', null, '100%')),
       ),
-      h('p', { className: 'ep-budget-hint' }, `有效工时不含工具执行等待；达到 ${lockPct} 时置位收口锁，强制专家先输出结论。`),
+      h('p', { className: 'ep-budget-hint' }, t('有效工时不含工具执行等待；达到 {percent}% 时置位收口锁，强制专家先输出结论。', { percent: lockPct })),
     ),
   );
 }
 
 function PipelinePreview({ cfg, onJump }) {
+  const t = useT();
   const { panelists, firstPanelist, reviewer, finalExpert } = resolveEffectiveRoles(cfg);
   const items = [
-    { id: 'draft', title: '独立取证', value: `${panelists.length} 位 · ${firstPanelist ? `${firstPanelist.label}${panelists.length > 1 ? ' 等' : ''}` : '未配置'}` },
-    { id: 'review', title: '交叉互审', value: reviewer ? reviewer.label : '跟随第一位取证专家' },
-    { id: 'arbiter', title: '终裁定稿', value: cfg.enableArbiter === false ? '已关闭' : finalExpert ? finalExpert.label : '跟随第一位取证专家', off: cfg.enableArbiter === false },
+    {
+      id: 'draft',
+      title: t('独立取证'),
+      value: t('{count} 位 · {first}{etc}', {
+        count: panelists.length,
+        first: firstPanelist ? firstPanelist.label : t('未配置'),
+        etc: panelists.length > 1 ? t(' 等') : '',
+      }),
+    },
+    { id: 'review', title: t('交叉互审'), value: reviewer ? reviewer.label : t('跟随第一位取证专家') },
+    {
+      id: 'arbiter',
+      title: t('终裁定稿'),
+      value: cfg.enableArbiter === false ? t('已关闭') : finalExpert ? finalExpert.label : t('跟随第一位取证专家'),
+      off: cfg.enableArbiter === false,
+    },
   ];
   return h(
     'div',
@@ -3632,6 +4118,7 @@ function PipelinePreview({ cfg, onJump }) {
 }
 
 function SettingsView({ cfg, hostCatalog, onSave, saveState, onRetrySave, focusSection }) {
+  const t = useT();
   const modelOptions = React.useMemo(() => flattenHostModels(hostCatalog.groups), [hostCatalog.groups]);
   const modelGroups = React.useMemo(() => hostModelGroups(hostCatalog.groups), [hostCatalog.groups]);
   const searchRef = React.useRef(null);
@@ -3680,7 +4167,7 @@ function SettingsView({ cfg, hostCatalog, onSave, saveState, onRetrySave, focusS
     h(
       'header',
       { className: 'ep-settings-head' },
-      h('div', null, h('h2', null, '设置'), h('p', null, hasRoster(cfg) ? '调整自动同步到宿主，下一轮评审立即生效。' : '至少选 1 位取证专家；未配置前不会启动任何模型。')),
+      h('div', null, h('h2', null, t('设置')), h('p', null, hasRoster(cfg) ? t('调整自动同步到宿主，下一轮评审立即生效。') : t('至少选 1 位取证专家；未配置前不会启动任何模型。'))),
       h(SaveStatusPill, { state: saveState, onRetry: onRetrySave }),
     ),
     h(PipelinePreview, { cfg, onJump: jump }),
@@ -3689,19 +4176,19 @@ function SettingsView({ cfg, hostCatalog, onSave, saveState, onRetrySave, focusS
       { className: `ep-settings-section${flashSection === 'draft' ? ' ep-section-flash' : ''}`, id: 'ep-section-draft' },
       h(SectionHead, {
         index: '①',
-        title: '取证阵容',
-        desc: '并行独立取证，只读；数量等于并行数。顺序决定默认互审/终裁与灾备优先级。',
-        meta: '必填',
+        title: t('取证阵容'),
+        desc: t('并行独立取证，只读；数量等于并行数。顺序决定默认互审/终裁与灾备优先级。'),
+        meta: t('必填'),
       }),
       h(RosterSection, { cfg, hostCatalog, modelOptions, modelGroups, onSave, searchRef }),
     ),
     h(
       'section',
       { className: `ep-settings-section${flashSection === 'review' ? ' ep-section-flash' : ''}`, id: 'ep-section-review' },
-      h(SectionHead, { index: '②', title: '交叉互审', desc: '固定开启。互审官逐条核对证据、推翻错误结论，收敛出唯一执行方案。' }),
+      h(SectionHead, { index: '②', title: t('交叉互审'), desc: t('固定开启。互审官逐条核对证据、推翻错误结论，收敛出唯一执行方案。') }),
       h(RolePicker, {
-        title: '互审官',
-        desc: '只读 · 单轮 · 严格防卡死',
+        title: t('互审官'),
+        desc: t('只读 · 单轮 · 严格防卡死'),
         icon: 'eye',
         expert: reviewer || UNSET_EXPERT,
         firstPanelist,
@@ -3710,25 +4197,25 @@ function SettingsView({ cfg, hostCatalog, onSave, saveState, onRetrySave, focusS
         onSave: (next) => onSave({ ...cfg, reviewerAuto: !next || !next.provider || !next.model, reviewer: next || { label: '', provider: '', model: '' } }),
         allowAuto: true,
         auto: reviewerAuto,
-        autoLabel: firstPanelist ? `跟随第一位取证专家（${firstPanelist.label}）` : '跟随第一位取证专家',
+        autoLabel: firstPanelist ? t('跟随第一位取证专家（{label}）', { label: firstPanelist.label }) : t('跟随第一位取证专家'),
       }),
     ),
     h(
       'section',
       { className: `ep-settings-section${flashSection === 'arbiter' ? ' ep-section-flash' : ''}`, id: 'ep-section-arbiter' },
-      h(SectionHead, { index: '③', title: '终裁定稿', desc: '终裁专家最终把关，并下发《裁决与后续工作部署指派单》。' }),
+      h(SectionHead, { index: '③', title: t('终裁定稿'), desc: t('终裁专家最终把关，并下发《裁决与后续工作部署指派单》。') }),
       h(Switch, {
         checked: cfg.enableArbiter !== false,
         onChange: (checked) => onSave({ ...cfg, enableArbiter: checked }),
-        label: '启用终裁专家',
-        description: cfg.enableArbiter !== false ? '互审收敛后，再由终裁专家定稿' : '关闭后，互审结果直接作为最终指派单',
+        label: t('启用终裁专家'),
+        description: cfg.enableArbiter !== false ? t('互审收敛后，再由终裁专家定稿') : t('关闭后，互审结果直接作为最终指派单'),
       }),
       h(
         Collapse,
         { open: cfg.enableArbiter !== false },
         h(RolePicker, {
-          title: '终裁专家',
-          desc: '可写 · 步数与有效工时双熔断',
+          title: t('终裁专家'),
+          desc: t('可写 · 步数与有效工时双熔断'),
           icon: 'gavel',
           expert: finalExpert || UNSET_EXPERT,
           firstPanelist,
@@ -3737,22 +4224,22 @@ function SettingsView({ cfg, hostCatalog, onSave, saveState, onRetrySave, focusS
           onSave: (next) => onSave({ ...cfg, finalAuto: !next || !next.provider || !next.model, finalExpert: next || { label: '', provider: '', model: '' } }),
           allowAuto: true,
           auto: finalAuto,
-          autoLabel: firstPanelist ? `跟随第一位取证专家（${firstPanelist.label}）` : '跟随第一位取证专家',
+          autoLabel: firstPanelist ? t('跟随第一位取证专家（{label}）', { label: firstPanelist.label }) : t('跟随第一位取证专家'),
         }),
       ),
       h(
         Collapse,
         { open: cfg.enableArbiter === false },
-        h('p', { className: 'ep-inline-note' }, h(Icon, { name: 'check', size: 13 }), '终裁已关闭：流程只跑 ① 独立取证 → ② 交叉互审，更快更省。'),
+        h('p', { className: 'ep-inline-note' }, h(Icon, { name: 'check', size: 13 }), t('终裁已关闭：流程只跑 ① 独立取证 → ② 交叉互审，更快更省。')),
       ),
     ),
     h(
       'section',
       { className: 'ep-settings-section', id: 'ep-section-worker' },
-      h(SectionHead, { index: '·', title: '日常主力（可选）', desc: '指派单的回交目标；不改变流水线执行。' }),
+      h(SectionHead, { index: '·', title: t('日常主力（可选）'), desc: t('指派单的回交目标；不改变流水线执行。') }),
       h(RolePicker, {
-        title: '日常主力模型',
-        desc: '仅用于指派单抬头与交接口径',
+        title: t('日常主力模型'),
+        desc: t('仅用于指派单抬头与交接口径'),
         icon: 'terminal',
         expert: workerModel || UNSET_EXPERT,
         firstPanelist,
@@ -3760,31 +4247,32 @@ function SettingsView({ cfg, hostCatalog, onSave, saveState, onRetrySave, focusS
         modelGroups,
         onSave: (next) => onSave({ ...cfg, workerModel: next }),
         allowAuto: false,
-        emptyLabel: '不指定（使用当前会话模型）',
+        emptyLabel: t('不指定（使用当前会话模型）'),
       }),
     ),
     h(
       'section',
       { className: 'ep-settings-section', id: 'ep-section-budget' },
-      h(SectionHead, { index: '·', title: '门禁与收口', desc: '系统用硬性预算保证每次召唤都有结论，不会无限跑下去。' }),
+      h(SectionHead, { index: '·', title: t('门禁与收口'), desc: t('系统用硬性预算保证每次召唤都有结论，不会无限跑下去。') }),
       h(Switch, {
         checked: cfg.requireApproval !== false,
         onChange: (checked) => onSave({ ...cfg, requireApproval: checked }),
-        label: '启动前人工确认',
-        description: cfg.requireApproval !== false ? '主力模型主动申请时，弹一次极简确认卡；你手动 /expert 不弹' : '召唤即刻执行，零弹窗（更省事，也更容易误触）',
+        label: t('启动前人工确认'),
+        description: cfg.requireApproval !== false ? t('主力模型主动申请时，弹一次极简确认卡；你手动 /expert 不弹') : t('召唤即刻执行，零弹窗（更省事，也更容易误触）'),
       }),
       h(BudgetControl, { cfg, onSave }),
     ),
     h(
       'footer',
       { className: 'ep-settings-foot' },
-      h('span', null, h(Icon, { name: 'shield', size: 12 }), '未配置阵容时，/expert、@专家 与 consult_expert_panel 都不会启动任何模型。'),
+      h('span', null, h(Icon, { name: 'shield', size: 12 }), t('未配置阵容时，/expert、@专家 与 consult_expert_panel 都不会启动任何模型。')),
     ),
   );
 }
 
 /* ═══ src/client/monitor-view.js ═══ */
 function StageRail({ stages, live, compact }) {
+  const t = useT();
   const list = Array.isArray(stages) ? stages : [];
   return h(
     'div',
@@ -3795,7 +4283,7 @@ function StageRail({ stages, live, compact }) {
       const experts = Array.isArray(stage.experts) ? stage.experts : [];
       const activeExperts = experts.filter((expert) => expert.failover?.role !== 'source');
       const failovers = countFailovers(experts);
-      const stateText = STATUS_TEXT[state] || state;
+      const stateText = t(STATUS_TEXT[state] || state);
       const node =
         state === 'done'
           ? h(Icon, { name: 'check', size: 13, className: 'ep-pop-in' })
@@ -3817,27 +4305,33 @@ function StageRail({ stages, live, compact }) {
           className: `ep-stage ep-stage-${state}${stage.id === 'arbiter' && state === 'skipped' ? ' ep-stage-off' : ''}`,
           role: 'listitem',
           'aria-current': state === 'running' ? 'step' : undefined,
-          title: spec ? spec.desc : undefined,
+          title: spec ? t(spec.desc) : undefined,
         },
         h('span', { className: 'ep-stage-node' }, node),
         h(
           'div',
           { className: 'ep-stage-copy' },
-          h('span', { className: 'ep-stage-title' }, spec ? spec.title : stage.label || stage.id),
+          h('span', { className: 'ep-stage-title' }, spec ? t(spec.title) : stage.label || stage.id),
           h(
             'span',
             { className: 'ep-stage-meta' },
             h('span', { className: `ep-stage-state ep-tone-${statusTone(state)}` }, stateText),
-            stage.id === 'draft' && activeExperts.length > 0 ? h('span', null, ` · ${activeExperts.length} 位`) : null,
+            stage.id === 'draft' && activeExperts.length > 0
+              ? h('span', null, t(' · {count} 位', { count: activeExperts.length }))
+              : null,
             stage.id !== 'draft' && (activeExperts.length > 0 || experts.length > 0)
               ? (() => {
                   const shown = activeExperts.length > 0 ? activeExperts : experts;
-                  const label = shown.length > 1 ? `${shown[0].label || '专家'} 等 ${shown.length} 位` : shown[0].label || '专家';
+                  const label = shown.length > 1
+                    ? t('{label} 等 {count} 位', { label: shown[0].label || t('专家'), count: shown.length })
+                    : shown[0].label || t('专家');
                   return h('span', { title: shown.map((e) => e.route).filter(Boolean).join('\n') }, ` · ${label}`);
                 })()
               : null,
-            failovers > 0 ? h('span', { className: 'ep-stage-failover' }, ` · ${failovers} 灾备`) : null,
-            stage.id === 'arbiter' && state === 'skipped' ? h('span', null, ' · 只跑前两轮') : null,
+            failovers > 0
+              ? h('span', { className: 'ep-stage-failover' }, t(' · {count} 灾备', { count: failovers }))
+              : null,
+            stage.id === 'arbiter' && state === 'skipped' ? h('span', null, t(' · 只跑前两轮')) : null,
           ),
         ),
       );
@@ -3846,29 +4340,31 @@ function StageRail({ stages, live, compact }) {
 }
 
 function EmptyHistory({ scope, otherCount = 0, onShowAll }) {
+  const t = useT();
   return h(
     'section',
     { className: 'ep-empty-history ep-content-in' },
     h('div', { className: 'ep-empty-history-icon' }, h(Icon, { name: 'layers', size: 20 })),
-    h('h3', null, scope === 'session' ? '当前会话还没有评审记录' : '还没有评审记录'),
+    h('h3', null, scope === 'session' ? t('当前会话还没有评审记录') : t('还没有评审记录')),
     h(
       'p',
       null,
       scope === 'session'
-        ? '在上方输入问题即可开始，或在对话里直接说「@专家 帮我看看」。'
-        : '遇到复杂排障或方案分歧时，随时在上方发起；结论会自动沉淀在这里。',
+        ? t('在上方输入问题即可开始，或在对话里直接说「@专家 帮我看看」。')
+        : t('遇到复杂排障或方案分歧时，随时在上方发起；结论会自动沉淀在这里。'),
     ),
     scope === 'session' && otherCount > 0 && onShowAll
       ? h(
           'div',
           { className: 'ep-empty-history-actions' },
-          h(Button, { variant: 'secondary', size: 'sm', icon: 'layers', onClick: onShowAll, children: `查看全部 ${otherCount} 条记录` }),
+          h(Button, { variant: 'secondary', size: 'sm', icon: 'layers', onClick: onShowAll, children: t('查看全部 {count} 条记录', { count: otherCount }) }),
         )
       : null,
   );
 }
 
 function RunStats({ groups }) {
+  const t = useT();
   const stats = React.useMemo(() => {
     const list = Array.isArray(groups) ? groups : [];
     let steps = 0;
@@ -3896,17 +4392,18 @@ function RunStats({ groups }) {
   return h(
     'div',
     { className: 'ep-run-stats' },
-    h('span', { className: 'ep-run-stats-label' }, '概览'),
-    h('span', { className: 'ep-stat-inline' }, h(AnimatedNumber, { value: stats.count }), h('span', null, ' 次评审')),
-    h('span', { className: 'ep-stat-inline' }, h(AnimatedNumber, { value: stats.steps }), h('span', null, ' 步')),
+    h('span', { className: 'ep-run-stats-label' }, t('概览')),
+    h('span', { className: 'ep-stat-inline' }, h(AnimatedNumber, { value: stats.count }), h('span', null, t(' 次评审'))),
+    h('span', { className: 'ep-stat-inline' }, h(AnimatedNumber, { value: stats.steps }), h('span', null, t(' 步'))),
     h('span', { className: 'ep-stat-inline' }, h(AnimatedNumber, { value: stats.tokens, format: (n) => formatTokens(n) }), h('span', null, ' tokens')),
     stats.failovers > 0
-      ? h('span', { className: 'ep-stat-inline ep-stat-warn' }, h(Icon, { name: 'route', size: 12 }), h(AnimatedNumber, { value: stats.failovers }), h('span', null, ' 次灾备'))
+      ? h('span', { className: 'ep-stat-inline ep-stat-warn' }, h(Icon, { name: 'route', size: 12 }), h(AnimatedNumber, { value: stats.failovers }), h('span', null, t(' 次灾备')))
       : null,
   );
 }
 
 function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, targetSession, selectableSessions = [], onSelectSession, onOpenSettings, toast }) {
+  const t = useT();
   const ref = React.useRef(null);
   const disabled = Boolean(disabledReason);
   const { panelists, reviewer, finalExpert } = resolveEffectiveRoles(cfg);
@@ -3921,15 +4418,17 @@ function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, target
     h(
       'div',
       { className: 'ep-composer-head' },
-      h('span', { className: 'ep-composer-title' }, h(Icon, { name: 'spark', size: 15 }), '发起一次多轮评审'),
+      h('span', { className: 'ep-composer-title' }, h(Icon, { name: 'spark', size: 15 }), t('发起一次多轮评审')),
       h(
         'button',
-        { type: 'button', className: 'ep-composer-preset', onClick: onOpenSettings, title: '打开设置调整阵容' },
-        h('span', null, `① ${panelists.length} 位取证`),
+        { type: 'button', className: 'ep-composer-preset', onClick: onOpenSettings, title: t('打开设置调整阵容') },
+        h('span', null, t('① {count} 位取证', { count: panelists.length })),
         h('span', { className: 'ep-composer-arrow', 'aria-hidden': true }, '→'),
-        h('span', null, `② ${reviewer?.label || '互审'}`),
+        h('span', null, t('② {label}', { label: reviewer?.label || t('互审') })),
         cfg.enableArbiter !== false ? h('span', { className: 'ep-composer-arrow', 'aria-hidden': true }, '→') : null,
-        cfg.enableArbiter !== false ? h('span', null, `③ ${finalExpert?.label || '终裁'}`) : h('span', { className: 'ep-composer-off' }, '终裁已关闭'),
+        cfg.enableArbiter !== false
+          ? h('span', null, t('③ {label}', { label: finalExpert?.label || t('终裁') }))
+          : h('span', { className: 'ep-composer-off' }, t('终裁已关闭')),
         h(Icon, { name: 'chevronRight', size: 12, className: 'ep-composer-preset-chevron' }),
       ),
     ),
@@ -3941,7 +4440,7 @@ function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, target
         className: 'ep-textarea',
         rows: 2,
         value: text,
-        placeholder: '描述卡点、报错或方案分歧；也可以在对话里直接说「@专家 帮我看看」…',
+        placeholder: t('描述卡点、报错或方案分歧；也可以在对话里直接说「@专家 帮我看看」…'),
         onChange: (event) => onText(event.target.value),
         onKeyDown: (event) => {
           if (event.key === 'Escape') {
@@ -3951,7 +4450,7 @@ function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, target
             onSubmit();
           }
         },
-        'aria-label': '描述要评审的问题',
+        'aria-label': t('描述要评审的问题'),
         disabled: disabled || busy,
       }),
       h(
@@ -3959,12 +4458,12 @@ function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, target
         { className: 'ep-composer-actions' },
         h(CopyButton, {
           text: '@专家 ',
-          label: '复制 @专家',
-          copiedLabel: '已复制',
+          label: t('复制 @专家'),
+          copiedLabel: t('已复制'),
           variant: 'ghost',
           size: 'sm',
           toast,
-          toastMessage: '已复制「@专家 」，粘贴到对话输入框即可。',
+          toastMessage: t('已复制「@专家 」，粘贴到对话输入框即可。'),
         }),
         h(Button, {
           variant: 'primary',
@@ -3973,7 +4472,7 @@ function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, target
           loading: busy,
           disabled: disabled || !text.trim(),
           onClick: onSubmit,
-          children: busy ? '发起中…' : '发起评审',
+          children: busy ? t('发起中…') : t('发起评审'),
         }),
       ),
     ),
@@ -3986,21 +4485,21 @@ function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, target
             'p',
             { className: 'ep-composer-hint' },
             targetSession?.autoPicked && targetSession.title
-              ? `Enter 发起至「${targetSession.title}」· Shift+Enter 换行 · 含步数与有效工时收口保护`
-              : 'Enter 发起 · Shift+Enter 换行 · 全程有步数与有效工时收口保护',
+              ? t('Enter 发起至「{title}」· Shift+Enter 换行 · 含步数与有效工时收口保护', { title: targetSession.title })
+              : t('Enter 发起 · Shift+Enter 换行 · 全程有步数与有效工时收口保护'),
           ),
       selectableSessions.length > 1 && onSelectSession
         ? h(
             'label',
             { className: 'ep-session-picker' },
-            h('span', null, '目标会话'),
+            h('span', null, t('目标会话')),
             h(
               'select',
               {
                 className: 'ep-session-select',
                 value: targetSession?.id || '',
                 onChange: (event) => onSelectSession(event.target.value),
-                'aria-label': '选择发起评审的目标会话',
+                'aria-label': t('选择发起评审的目标会话'),
               },
               ...selectableSessions.map((session) =>
                 h('option', { key: session.id, value: session.id }, session.title || session.id.slice(0, 8)),
@@ -4013,11 +4512,12 @@ function RunComposer({ cfg, text, onText, onSubmit, busy, disabledReason, target
 }
 
 function LiveStrip({ groups, onStopAll, busy }) {
+  const t = useT();
   const reduced = useReducedMotion();
   const now = useNow(1000, groups.length > 0);
   const first = groups[0];
   const elapsed = first ? Math.max(0, now - (first.startedAt || now)) : 0;
-  const stage = first?.activeStage ? stageLabelOf(first.activeStage) : '准备中';
+  const stage = first?.activeStage ? t(stageLabelOf(first.activeStage)) : t('准备中');
   return h(
     'section',
     { className: 'ep-live-strip ep-content-in' },
@@ -4025,8 +4525,8 @@ function LiveStrip({ groups, onStopAll, busy }) {
     h(
       'div',
       { className: 'ep-live-copy' },
-      h('strong', null, `评审进行中 · ${groups.length} 个批次`),
-      h('span', null, `${stage} · 已运行 ${formatDuration(elapsed)} · 预算与收口保护已开启`),
+      h('strong', null, t('评审进行中 · {count} 个批次', { count: groups.length })),
+      h('span', null, t('{stage} · 已运行 {duration} · 预算与收口保护已开启', { stage, duration: formatDuration(elapsed) })),
     ),
     h(
       'div',
@@ -4036,11 +4536,11 @@ function LiveStrip({ groups, onStopAll, busy }) {
         size: 'sm',
         icon: 'layers',
         onClick: () => smoothScrollTo(document.getElementById('ep-live-runs'), reduced, 'start'),
-        children: '查看进度',
+        children: t('查看进度'),
       }),
       h(ConfirmButton, {
-        label: '全部收尾',
-        confirmLabel: '停止所有运行中的专家，已产出的证据会保留并汇总。',
+        label: t('全部收尾'),
+        confirmLabel: t('停止所有运行中的专家，已产出的证据会保留并汇总。'),
         onConfirm: onStopAll,
         busy,
         icon: 'stop',
@@ -4051,13 +4551,22 @@ function LiveStrip({ groups, onStopAll, busy }) {
 }
 
 function ExpertRow({ expert, source, run, cfg, live, onOpen }) {
+  const t = useT();
   const failover = expert.failover || run?.failover;
   const isSource = failover && failover.role === 'source';
   const failoverHistory = extractFailoverEvents(expert).length > 0 ? extractFailoverEvents(expert) : extractFailoverEvents(run);
   const failoverSources = failoverHistory.filter((event) => event?.role === 'source' && event.from && event.to);
   const failoverTitle =
     failoverSources.length > 0
-      ? failoverSources.map((event) => `原路由 ${event.from} 首步无输出（${event.reason || 'error'}），已自动切换至 ${event.to}`).join('\n')
+      ? failoverSources
+          .map((event) =>
+            t('原路由 {from} 首步无输出（{reason}），已自动切换至 {to}', {
+              from: event.from,
+              reason: event.reason || 'error',
+              to: event.to,
+            }),
+          )
+          .join('\n')
       : '';
   const steps = Number(expert.steps) || 0;
   const maxSteps = Number(expert.maxSteps) || cfg.maxStepsPerExpert || BUDGET.DEFAULT_STEPS;
@@ -4068,7 +4577,7 @@ function ExpertRow({ expert, source, run, cfg, live, onOpen }) {
   const running = expert.activity === 'running';
   const locked = running && (stepLocked || timeLocked);
   const tool = run?.currentTool || '';
-  const doneText = expert.activity === 'error' ? '失败' : expert.activity === 'interrupted' ? '已收尾' : '已完成';
+  const doneText = expert.activity === 'error' ? t('失败') : expert.activity === 'interrupted' ? t('已收尾') : t('已完成');
 
   return h(
     'div',
@@ -4080,23 +4589,41 @@ function ExpertRow({ expert, source, run, cfg, live, onOpen }) {
         'div',
         { className: 'ep-expert-top' },
         h(StatusDot, { status: locked ? 'locked' : expert.activity || (running ? 'running' : 'completed') }),
-        h('span', { className: 'ep-expert-name' }, expert.label || '专家'),
-        h('code', { className: 'ep-expert-route', title: expert.route }, shortRoute(expert.route)),
+        h('span', { className: 'ep-expert-name' }, expert.label || t('专家')),
+        h('code', { className: 'ep-expert-route', title: expert.route }, shortRoute(expert.route, t)),
         failover && !isSource
-          ? h(Pill, { tone: 'warn', icon: 'route', title: failoverTitle || `原路由 ${failover.from} 首步无输出（${failover.reason || 'error'}），已自动切换至 ${failover.to}` }, '路由灾备')
+          ? h(
+              Pill,
+              {
+                tone: 'warn',
+                icon: 'route',
+                title:
+                  failoverTitle ||
+                  t('原路由 {from} 首步无输出（{reason}），已自动切换至 {to}', {
+                    from: failover.from,
+                    reason: failover.reason || 'error',
+                    to: failover.to,
+                  }),
+              },
+              t('路由灾备'),
+            )
           : null,
-        failover && !isSource ? h('span', { className: 'ep-expert-failover-note' }, `接替 ${shortRoute(failover.from)}`) : null,
-        isSource ? h(Pill, { tone: 'muted', icon: 'route', title: failoverTitle || undefined }, '原路由失败') : null,
-        isSource && failover?.to ? h('span', { className: 'ep-expert-failover-note' }, `→ ${shortRoute(failover.to)} 接替`) : null,
+        failover && !isSource
+          ? h('span', { className: 'ep-expert-failover-note' }, t('接替 {route}', { route: shortRoute(failover.from, t) }))
+          : null,
+        isSource ? h(Pill, { tone: 'muted', icon: 'route', title: failoverTitle || undefined }, t('原路由失败')) : null,
+        isSource && failover?.to
+          ? h('span', { className: 'ep-expert-failover-note' }, t('→ {route} 接替', { route: shortRoute(failover.to, t) }))
+          : null,
         running && tool
           ? h(
               'span',
-              { key: `${locked ? 'lock:' : 'tool:'}${tool}`, className: `ep-tool-chip${locked ? ' ep-tool-chip-locked' : ''}`, title: locked ? `收尾中：${tool}` : tool },
+              { key: `${locked ? 'lock:' : 'tool:'}${tool}`, className: `ep-tool-chip${locked ? ' ep-tool-chip-locked' : ''}`, title: locked ? t('收尾中：{tool}', { tool }) : tool },
               h('span', { className: 'ep-tool-dot' }),
-              h('span', { className: 'ep-tool-text' }, locked ? `收尾中：${tool}` : tool),
+              h('span', { className: 'ep-tool-text' }, locked ? t('收尾中：{tool}', { tool }) : tool),
             )
           : running
-            ? h('span', { key: locked ? 'lock:idle' : 'idle', className: `ep-tool-chip ep-tool-idle${locked ? ' ep-tool-chip-locked' : ''}` }, h('span', { className: 'ep-tool-text' }, locked ? '正在收口' : '推理中'))
+            ? h('span', { key: locked ? 'lock:idle' : 'idle', className: `ep-tool-chip ep-tool-idle${locked ? ' ep-tool-chip-locked' : ''}` }, h('span', { className: 'ep-tool-text' }, locked ? t('正在收口') : t('推理中')))
             : null,
         !running ? h('span', { className: 'ep-expert-done' }, doneText) : null,
       ),
@@ -4105,54 +4632,74 @@ function ExpertRow({ expert, source, run, cfg, live, onOpen }) {
             'div',
             { className: 'ep-expert-meters' },
             h(Meter, {
-              label: '步数',
+              label: t('步数'),
               value: steps,
               max: maxSteps,
               marker: BUDGET.NUDGE_RATIO,
               locked: stepLocked,
               tone: stepLocked ? 'warn' : 'accent',
-              lockLabel: '100% 锁工具',
-              formatValue: (value, max) => `${Math.round(value)} / ${Math.round(max)} 步`,
-              hint: '60% 提示收口 · 100% 锁定工具',
+              lockLabel: t('100% 锁工具'),
+              formatValue: (value, max) => t('{value} / {max} 步', { value: Math.round(value), max: Math.round(max) }),
+              hint: t('60% 提示收口 · 100% 锁定工具'),
             }),
             h(Meter, {
-              label: '有效工时',
+              label: t('有效工时'),
               value: activeWorkMs,
               max: timeoutMs,
               marker: BUDGET.TIME_LOCK_RATIO,
               locked: timeLocked,
               tone: timeLocked ? 'warn' : 'muted',
-              lockLabel: '70% 锁工具',
+              lockLabel: t('70% 锁工具'),
               formatValue: (value, max) => `${formatCompactDuration(value)} / ${formatCompactDuration(max)}`,
-              hint: '有效工时不含工具等待 · 70% 锁定工具',
+              hint: t('有效工时不含工具等待 · 70% 锁定工具'),
             }),
             stepLocked || timeLocked
-              ? h('span', { className: 'ep-expert-lockline ep-content-in' }, h(Icon, { name: 'lock', size: 11 }), stepLocked ? '步数已达上限，正在收口' : '有效工时已达 70%，正在收口')
+              ? h(
+                  'span',
+                  { className: 'ep-expert-lockline ep-content-in' },
+                  h(Icon, { name: 'lock', size: 11 }),
+                  stepLocked ? t('步数已达上限，正在收口') : t('有效工时已达 70%，正在收口'),
+                )
               : null,
           )
         : h(
             'div',
             { className: 'ep-expert-meters ep-expert-meters-static' },
-            h('span', null, `${steps} 步`),
+            h('span', null, t('{steps} 步', { steps })),
             h('span', null, formatCompactDuration(Number(run?.durationMs) || activeWorkMs)),
             h('span', null, `${formatTokens(Number(run?.totalTokens) || 0)} tok`),
-            failover && !isSource ? h('span', { className: 'ep-expert-failover-note' }, `${shortRoute(failover.from)} → ${shortRoute(failover.to)}`) : null,
+            failover && !isSource
+              ? h(
+                  'span',
+                  { className: 'ep-expert-failover-note' },
+                  `${shortRoute(failover.from, t)} → ${shortRoute(failover.to, t)}`,
+                )
+              : null,
           ),
     ),
-    h(IconButton, { icon: 'external', label: `打开 ${expert.label || '专家'} 子会话`, onClick: () => onOpen(expert.childId), size: 14 }),
+    h(IconButton, {
+      icon: 'external',
+      label: t('打开 {label} 子会话', { label: expert.label || t('专家') }),
+      onClick: () => onOpen(expert.childId),
+      size: 14,
+    }),
     source
       ? h(
           'div',
           { className: 'ep-expert-source' },
           h(Icon, { name: 'route', size: 11 }),
-          h('span', null, `原路由 ${source.label || '专家'} 首步无输出（${source.failover?.reason || 'error'}）`),
-          h('button', { type: 'button', className: 'ep-expert-source-link', onClick: () => onOpen(source.childId) }, '查看原路由轨迹'),
+          h('span', null, t('原路由 {label} 首步无输出（{reason}）', {
+            label: source.label || t('专家'),
+            reason: source.failover?.reason || 'error',
+          })),
+          h('button', { type: 'button', className: 'ep-expert-source-link', onClick: () => onOpen(source.childId) }, t('查看原路由轨迹')),
         )
       : null,
   );
 }
 
 function FollowupComposer({ open, experts, target, onTarget, text, onText, onSend, busy, error, onClose }) {
+  const t = useT();
   const wrapRef = React.useRef(null);
   const ref = React.useRef(null);
   const selectable = React.useMemo(() => {
@@ -4163,9 +4710,9 @@ function FollowupComposer({ open, experts, target, onTarget, text, onText, onSen
     () =>
       selectable.map((expert) => ({
         id: expert.childId,
-        label: `${expert.label || '专家'}${expert.stageId ? ` · ${shortStageLabel(expert.stageId)}` : expert.stageLabel ? ` · ${expert.stageLabel}` : ''}`,
+        label: `${expert.label || t('专家')}${expert.stageId ? ` · ${t(shortStageLabel(expert.stageId))}` : expert.stageLabel ? ` · ${t(expert.stageLabel)}` : ''}`,
       })),
-    [selectable],
+    [selectable, t],
   );
   const activeExpert = selectable.find((expert) => expert.childId === target) || selectable[0];
 
@@ -4194,7 +4741,7 @@ function FollowupComposer({ open, experts, target, onTarget, text, onText, onSen
       items: targetItems,
       value: target,
       onChange: onTarget,
-      ariaLabel: '选择追问对象',
+      ariaLabel: t('选择追问对象'),
       className: 'ep-followup-targets',
     }),
     h(
@@ -4204,7 +4751,9 @@ function FollowupComposer({ open, experts, target, onTarget, text, onText, onSen
         ref,
         rows: 2,
         className: 'ep-textarea ep-followup-input',
-        placeholder: activeExpert ? `向 ${activeExpert.label || '专家'} 补充约束或追问（Enter 发送，Esc 取消）` : '补充约束或追问本次评审（Enter 发送，Esc 取消）',
+        placeholder: activeExpert
+          ? t('向 {label} 补充约束或追问（Enter 发送，Esc 取消）', { label: activeExpert.label || t('专家') })
+          : t('补充约束或追问本次评审（Enter 发送，Esc 取消）'),
         value: text,
         onChange: (event) => onText(event.target.value),
         onKeyDown: (event) => {
@@ -4216,11 +4765,19 @@ function FollowupComposer({ open, experts, target, onTarget, text, onText, onSen
             onSend();
           }
         },
-        'aria-label': '输入追问内容',
+        'aria-label': t('输入追问内容'),
         disabled: busy,
       }),
-      h(Button, { variant: 'primary', size: 'sm', icon: 'message', loading: busy, disabled: !text.trim() || !target, onClick: onSend, children: busy ? '发送中…' : '发送追问' }),
-      h(Button, { variant: 'ghost', size: 'sm', onClick: onClose, children: '取消' }),
+      h(Button, {
+        variant: 'primary',
+        size: 'sm',
+        icon: 'message',
+        loading: busy,
+        disabled: !text.trim() || !target,
+        onClick: onSend,
+        children: busy ? t('发送中…') : t('发送追问'),
+      }),
+      h(Button, { variant: 'ghost', size: 'sm', onClick: onClose, children: t('取消') }),
     ),
     h(
       Collapse,
@@ -4237,17 +4794,20 @@ const DETAIL_TABS = [
 ];
 
 function DetailError({ message, onRetry }) {
+  const t = useT();
   return h(
     'div',
     { className: 'ep-detail-error' },
     h(Icon, { name: 'alert', size: 13 }),
     message,
-    h(Button, { variant: 'ghost', size: 'sm', icon: 'refresh', onClick: onRetry, children: '重试' }),
+    h(Button, { variant: 'ghost', size: 'sm', icon: 'refresh', onClick: onRetry, children: t('重试') }),
   );
 }
 
 const RunCard = memoize(
   function RunCard({ group, cfg, live, hasLive, currentSessionId, stopBusy, onOpen, onStop, onFollowup, onRetry, toast }) {
+    const t = useT();
+    const detailTabs = React.useMemo(() => DETAIL_TABS.map((tab) => ({ ...tab, label: t(tab.label) })), [t]);
     const [expanded, setExpanded] = React.useState(false);
     const [detailTab, setDetailTab] = React.useState('verdict');
     const [detailDir, setDetailDir] = React.useState('right');
@@ -4294,34 +4854,34 @@ const RunCard = memoize(
     const isTruncated = finalText.length > 680;
     const previewText = isTruncated ? `${finalText.slice(0, 680).trimEnd()}…` : finalText;
     const stageTitle = group.activeStage
-      ? stageLabelOf(group.activeStage)
+      ? t(stageLabelOf(group.activeStage))
       : group.single
-        ? stageLabelOf(stageIdOf(group.runs[0] || {}))
+        ? t(stageLabelOf(stageIdOf(group.runs[0] || {})))
         : group.tier === 'followup'
-          ? '多轮追问'
-          : '多轮评审';
+          ? t('多轮追问')
+          : t('多轮评审');
     const elapsed = Math.max(0, now - (group.startedAt || now));
     const degraded = (Array.isArray(group.stages) ? group.stages : []).some((stage) => stage.state === 'degraded');
     const title = live
-      ? `评审进行中 · ${stageTitle}`
+      ? t('评审进行中 · {stage}', { stage: stageTitle })
       : group.status === 'error'
-        ? '评审中断'
+        ? t('评审中断')
         : group.status === 'interrupted'
-          ? '评审已收尾'
+          ? t('评审已收尾')
           : degraded
-            ? '评审完成 · 部分专家失败'
+            ? t('评审完成 · 部分专家失败')
             : group.tier === 'followup'
-              ? '追问完成'
+              ? t('追问完成')
               : group.single
-                ? '历史记录'
-                : '评审完成';
-    const subtitle = group.summary || group.sessionTitle || '多轮评审';
+                ? t('历史记录')
+                : t('评审完成');
+    const subtitle = group.summary || group.sessionTitle || t('多轮评审');
     const meta = [
-      formatRelative(group.startedAt) || '刚刚',
+      formatRelative(group.startedAt, t) || t('刚刚'),
       !live && group.durationMs > 0 ? formatDuration(group.durationMs) : '',
-      group.steps > 0 ? `${group.steps} 步` : '',
+      group.steps > 0 ? t('{count} 步', { count: group.steps }) : '',
       group.tokens > 0 ? `${formatTokens(group.tokens)} tokens` : '',
-      group.failoverCount > 0 ? `${group.failoverCount} 次灾备` : '',
+      group.failoverCount > 0 ? t('{count} 次灾备', { count: group.failoverCount }) : '',
     ].filter(Boolean);
 
     const loadDetail = React.useCallback(async (childId, force = false) => {
@@ -4338,12 +4898,12 @@ const RunCard = memoize(
         setDetailByChild((prev) => ({ ...prev, [childId]: data }));
       } catch (error) {
         if (!mountedRef.current) return;
-        setDetailErrorByChild((prev) => ({ ...prev, [childId]: error.message || '无法读取子会话轨迹' }));
+        setDetailErrorByChild((prev) => ({ ...prev, [childId]: error.message || t('无法读取子会话轨迹') }));
       } finally {
         detailInflightRef.current.delete(childId);
         if (mountedRef.current) setDetailLoading((cur) => (cur === childId ? '' : cur));
       }
-    }, []);
+    }, [t]);
 
     const selectedExpertSteps = experts.find((expert) => expert.childId === selectedChild)?.steps || 0;
     React.useEffect(() => {
@@ -4372,7 +4932,7 @@ const RunCard = memoize(
         setFollowupText('');
         setFollowupOpen(false);
       } else {
-        setFollowupError('发送失败，内容已保留；可重试或打开子会话继续。');
+        setFollowupError(t('发送失败，内容已保留；可重试或打开子会话继续。'));
       }
     };
 
@@ -4383,9 +4943,9 @@ const RunCard = memoize(
       () =>
         experts.map((expert) => ({
           id: expert.childId,
-          label: `${expert.label || '专家'}${expert.stageId ? ` · ${shortStageLabel(expert.stageId)}` : expert.stageLabel ? ` · ${expert.stageLabel}` : ''}`,
+          label: `${expert.label || t('专家')}${expert.stageId ? ` · ${t(shortStageLabel(expert.stageId))}` : expert.stageLabel ? ` · ${t(expert.stageLabel)}` : ''}`,
         })),
-      [experts],
+      [experts, t],
     );
     const baseVisible = live ? experts : experts.slice(0, 6);
     const sourceForTarget = new Map();
@@ -4416,22 +4976,29 @@ const RunCard = memoize(
           : (Array.isArray(group.stages) ? group.stages : []).some((s) => s.id === 'arbiter' && s.state !== 'skipped' && s.experts?.length > 0)
             ? 'arbiter'
             : experts[0]?.stageId || 'draft';
-    const finalStageShort = shortStageLabel(finalStageId);
+    const finalStageShort = t(shortStageLabel(finalStageId));
     const degradedSummary =
       degradedStage && degradedExperts.length > 0
-        ? `${degradedDone}/${degradedExperts.length} 位已产出结论${degradedFailed > 0 ? `，${degradedFailed} 位失败` : '，其余未完成'}；${finalStageShort === '终裁' ? '终裁' : '汇总'}基于现有材料完成。`
+        ? t('{done}/{total} 位已产出结论{failed}', {
+            done: degradedDone,
+            total: degradedExperts.length,
+            failed: degradedFailed > 0 ? t('，{count} 位失败', { count: degradedFailed }) : t('，其余未完成'),
+          }) +
+          t('；{stage}基于现有材料完成。', {
+            stage: finalStageShort === t('终裁') ? t('终裁') : t('汇总'),
+          })
         : '';
     const canInspect = experts.length > 0 || Boolean(finalText) || expanded;
     const openSessionTarget = expanded && detailTab === 'trail' && selectedChild ? selectedChild : group.finalChildId;
     const openSessionLabel =
       expanded && detailTab === 'trail' && selectedExpert
-        ? `打开 ${selectedExpert.label} 会话`
-        : `打开${finalStageShort}会话`;
+        ? t('打开 {label} 会话', { label: selectedExpert.label })
+        : t('打开{stage}会话', { stage: finalStageShort });
     const detailMetaText = group.finalRun
       ? `${finalStageShort} · ${group.finalRun.expert}`
       : experts.length === 1
-        ? `${shortStageLabel(experts[0].stageId || finalStageId)} · ${experts[0].label}`
-        : `${experts.length} 位专家`;
+        ? `${t(shortStageLabel(experts[0].stageId || finalStageId))} · ${experts[0].label}`
+        : t('{count} 位专家', { count: experts.length });
 
     return h(
       'article',
@@ -4455,7 +5022,15 @@ const RunCard = memoize(
           'div',
           { className: 'ep-run-head-meta' },
           group.sessionId && group.sessionId !== currentSessionId
-            ? h(Pill, { tone: 'muted', icon: 'layers', title: `所属主会话：${group.sessionTitle || group.sessionId}` }, shortCwd(group.sessionTitle) || '其他会话')
+            ? h(
+                Pill,
+                {
+                  tone: 'muted',
+                  icon: 'layers',
+                  title: t('所属主会话：{title}', { title: group.sessionTitle || group.sessionId }),
+                },
+                shortCwd(group.sessionTitle) || t('其他会话'),
+              )
             : null,
           h('span', { className: 'ep-run-meta' }, meta.join(' · ')),
         ),
@@ -4464,9 +5039,9 @@ const RunCard = memoize(
         ? h(
             'div',
             { className: 'ep-single-stage' },
-            h(Pill, { tone: 'muted', icon: 'file' }, stageLabelOf(stageIdOf(group.runs[0] || {}))),
-            h('span', null, group.experts[0]?.label || '专家'),
-            h('code', null, shortRoute(group.experts[0]?.route || '')),
+            h(Pill, { tone: 'muted', icon: 'file' }, t(stageLabelOf(stageIdOf(group.runs[0] || {})))),
+            h('span', null, group.experts[0]?.label || t('专家')),
+            h('code', null, shortRoute(group.experts[0]?.route || '', t)),
           )
         : h(StageRail, { stages: group.stages, live, compact: !live }),
       degradedSummary ? h('p', { className: 'ep-run-degraded-note' }, h(Icon, { name: 'alert', size: 12 }), degradedSummary) : null,
@@ -4484,7 +5059,7 @@ const RunCard = memoize(
             h(
               'div',
               { className: 'ep-verdict' },
-              h('div', { className: 'ep-verdict-head' }, h('span', { className: 'ep-verdict-label' }, h(Icon, { name: 'gavel', size: 13 }), group.tier === 'followup' ? '追问结论' : '裁决与指派单')),
+              h('div', { className: 'ep-verdict-head' }, h('span', { className: 'ep-verdict-label' }, h(Icon, { name: 'gavel', size: 13 }), group.tier === 'followup' ? t('追问结论') : t('裁决与指派单'))),
               h(Markdown, { text: previewText }),
               isTruncated
                 ? h(
@@ -4497,18 +5072,31 @@ const RunCard = memoize(
                         setExpanded(true);
                       },
                     },
-                    '展开完整指派单',
+                    t('展开完整指派单'),
                     h(Icon, { name: 'chevron', size: 12 }),
                   )
                 : null,
-              group.emptyConclusion ? h('p', { className: 'ep-verdict-warn' }, h(Icon, { name: 'alert', size: 12 }), '本轮未产出正式正文，以上为推理摘要兜底。') : null,
+              group.emptyConclusion
+                ? h('p', { className: 'ep-verdict-warn' }, h(Icon, { name: 'alert', size: 12 }), t('本轮未产出正式正文，以上为推理摘要兜底。'))
+                : null,
             ),
           )
         : !live && !finalText
-          ? h('div', { className: 'ep-verdict-empty' }, h(Icon, { name: 'file', size: 15 }), h('span', null, group.status === 'error' ? '评审中断，未生成指派单；可查看轨迹排查原因。' : '本次评审还没有可展示的正文。'))
+          ? h(
+              'div',
+              { className: 'ep-verdict-empty' },
+              h(Icon, { name: 'file', size: 15 }),
+              h(
+                'span',
+                null,
+                group.status === 'error'
+                  ? t('评审中断，未生成指派单；可查看轨迹排查原因。')
+                  : t('本次评审还没有可展示的正文。'),
+              ),
+            )
           : null,
       live && group.emptyConclusion
-        ? h('div', { className: 'ep-verdict-warn ep-verdict-warn-live' }, h(Icon, { name: 'alert', size: 12 }), '有专家已收尾但未产出正式正文，已保留推理摘要。')
+        ? h('div', { className: 'ep-verdict-warn ep-verdict-warn-live' }, h(Icon, { name: 'alert', size: 12 }), t('有专家已收尾但未产出正式正文，已保留推理摘要。'))
         : null,
       h(
         Collapse,
@@ -4520,10 +5108,10 @@ const RunCard = memoize(
             'div',
             { className: 'ep-detail-head' },
             h(SegmentedControl, {
-              items: DETAIL_TABS,
+              items: detailTabs,
               value: detailTab,
               onChange: switchDetailTab,
-              ariaLabel: '评审详情',
+              ariaLabel: t('评审详情'),
               variant: 'small',
             }),
             h('div', { className: 'ep-detail-meta' }, detailMetaText),
@@ -4532,8 +5120,10 @@ const RunCard = memoize(
             ? h(
                 'div',
                 { key: 'pane-verdict', className: `ep-detail-body ep-pane-from-${detailDir}` },
-                finalText ? h(Markdown, { text: finalText }) : h('p', { className: 'ep-detail-empty' }, '还没有可展示的裁决正文。'),
-                group.emptyConclusion ? h('p', { className: 'ep-verdict-warn' }, h(Icon, { name: 'alert', size: 12 }), '本轮未产出正式正文，以上为推理摘要兜底。') : null,
+                finalText ? h(Markdown, { text: finalText }) : h('p', { className: 'ep-detail-empty' }, t('还没有可展示的裁决正文。')),
+                group.emptyConclusion
+                  ? h('p', { className: 'ep-verdict-warn' }, h(Icon, { name: 'alert', size: 12 }), t('本轮未产出正式正文，以上为推理摘要兜底。'))
+                  : null,
               )
             : detailTab === 'trail'
               ? h(
@@ -4543,7 +5133,7 @@ const RunCard = memoize(
                     items: trailItems,
                     value: selectedChild,
                     onChange: setSelectedChild,
-                    ariaLabel: '选择专家轨迹',
+                    ariaLabel: t('选择专家轨迹'),
                     className: 'ep-trail-targets',
                   }),
                   detailLoading === selectedChild && !selectedDetail
@@ -4554,9 +5144,20 @@ const RunCard = memoize(
                         ? h(
                             'div',
                             { key: selectedChild, className: 'ep-trail ep-content-in' },
-                            selectedDetail.responseText ? h('div', { className: 'ep-trail-verdict' }, h('div', { className: 'ep-verdict-label' }, `${selectedExpert?.label || '专家'} 的结论`), h(Markdown, { text: selectedDetail.responseText })) : null,
+                            selectedDetail.responseText
+                              ? h(
+                                  'div',
+                                  { className: 'ep-trail-verdict' },
+                                  h(
+                                    'div',
+                                    { className: 'ep-verdict-label' },
+                                    t('{label} 的结论', { label: selectedExpert?.label || t('专家') }),
+                                  ),
+                                  h(Markdown, { text: selectedDetail.responseText }),
+                                )
+                              : null,
                             selectedDetail.filesWritten?.length > 0
-                              ? h('div', { className: 'ep-file-chips' }, h('span', null, '修改文件'), ...selectedDetail.filesWritten.slice(0, 8).map((file) => h('code', { key: file, title: file }, file.split('/').pop())))
+                              ? h('div', { className: 'ep-file-chips' }, h('span', null, t('修改文件')), ...selectedDetail.filesWritten.slice(0, 8).map((file) => h('code', { key: file, title: file }, file.split('/').pop())))
                               : null,
                             Array.isArray(selectedDetail.timeline) && selectedDetail.timeline.length > 0
                               ? h(
@@ -4572,7 +5173,7 @@ const RunCard = memoize(
                                     ),
                                   ),
                                 )
-                              : h('p', { className: 'ep-detail-empty' }, '这次子会话没有记录到工具调用。'),
+                              : h('p', { className: 'ep-detail-empty' }, t('这次子会话没有记录到工具调用。')),
                           )
                         : h(Skeleton, { lines: 3 }),
                 )
@@ -4590,12 +5191,12 @@ const RunCard = memoize(
                             h(
                               'div',
                               { className: 'ep-verdict-head' },
-                              h('span', { className: 'ep-verdict-label' }, '原始委派任务单'),
-                              h(CopyButton, { text: selectedDetail?.promptText || group.promptText, label: '复制任务单', copiedLabel: '已复制', toast }),
+                              h('span', { className: 'ep-verdict-label' }, t('原始委派任务单')),
+                              h(CopyButton, { text: selectedDetail?.promptText || group.promptText, label: t('复制任务单'), copiedLabel: t('已复制'), toast }),
                             ),
                             h('div', { className: 'ep-verdict-text ep-packet-text' }, selectedDetail?.promptText || group.promptText),
                           )
-                        : h('p', { className: 'ep-detail-empty' }, '没有记录到原始任务单。'),
+                        : h('p', { className: 'ep-detail-empty' }, t('没有记录到原始任务单。')),
                 ),
         ),
       ),
@@ -4604,8 +5205,8 @@ const RunCard = memoize(
         { className: 'ep-run-actions' },
         live
           ? h(ConfirmButton, {
-              label: '提前收尾',
-              confirmLabel: '停止剩余取证，并用已产出的证据汇总。',
+              label: t('提前收尾'),
+              confirmLabel: t('停止剩余取证，并用已产出的证据汇总。'),
               onConfirm: () => onStop(group.experts.find((expert) => expert.activity === 'running')?.childId, group.sessionId),
               busy: stopBusy,
               icon: 'stop',
@@ -4618,17 +5219,17 @@ const RunCard = memoize(
                 icon: 'message',
                 ariaExpanded: followupOpen,
                 onClick: () => setFollowupOpen((value) => !value),
-                children: followupOpen ? '收起追问' : '追问',
+                children: followupOpen ? t('收起追问') : t('追问'),
               })
             : null,
         !live && finalText
-          ? h(CopyButton, { text: finalText, label: group.tier === 'followup' ? '复制结论' : '复制指派单', copiedLabel: '已复制', variant: 'ghost', size: 'sm', toast })
+          ? h(CopyButton, { text: finalText, label: group.tier === 'followup' ? t('复制结论') : t('复制指派单'), copiedLabel: t('已复制'), variant: 'ghost', size: 'sm', toast })
           : null,
         !live && openSessionTarget
           ? h(Button, { variant: 'ghost', size: 'sm', icon: 'external', onClick: () => onOpen(openSessionTarget), children: openSessionLabel })
           : null,
         !live && !hasLive && (group.status === 'error' || group.status === 'interrupted')
-          ? h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: () => onRetry(group.summary), children: '重新发起' })
+          ? h(Button, { variant: 'secondary', size: 'sm', icon: 'refresh', onClick: () => onRetry(group.summary), children: t('重新发起') })
           : null,
         h('span', { className: 'ep-run-actions-spacer' }),
         canInspect
@@ -4642,7 +5243,7 @@ const RunCard = memoize(
                 if (!expanded && !finalText) setDetailTab('trail');
                 setExpanded((value) => !value);
               },
-              children: expanded ? '收起详情' : finalText ? '查看详情与轨迹' : '查看轨迹',
+              children: expanded ? t('收起详情') : finalText ? t('查看详情与轨迹') : t('查看轨迹'),
             })
           : null,
       ),
@@ -4740,7 +5341,9 @@ const EMPTY_PANEL_SNAPSHOT = Object.freeze({
   hasLive: false,
 });
 
-function ExpertPanel({ sessionId, store, openSession }) {
+function ExpertPanel({ sessionId, store, openSession, t: slotT }) {
+  const inheritedT = useT();
+  const t = typeof slotT === 'function' ? slotT : inheritedT;
   const currentSessionId = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
   let panelSnap = EMPTY_PANEL_SNAPSHOT;
   try {
@@ -4822,10 +5425,10 @@ function ExpertPanel({ sessionId, store, openSession }) {
             setSaveState({
               status: 'error',
               at: Date.now(),
-              error: error?.message || (isHydration ? '本地阵容尚未同步到宿主' : '同步失败'),
+              error: error?.message || (isHydration ? t('本地阵容尚未同步到宿主') : t('同步失败')),
             });
             if (isHydration) {
-              showToast('本地阵容尚未同步到宿主；可在设置页点「重试」。', 'warn');
+              showToast(t('本地阵容尚未同步到宿主；可在设置页点「重试」。'), 'warn');
             }
           }
         } finally {
@@ -4835,7 +5438,7 @@ function ExpertPanel({ sessionId, store, openSession }) {
       inflightRef.current = task;
       return task;
     },
-    [store, showToast],
+    [store, showToast, t],
   );
 
   const hydrateFromHost = React.useCallback(
@@ -4880,11 +5483,11 @@ function ExpertPanel({ sessionId, store, openSession }) {
       return data;
     } catch (error) {
       if (!mountedRef.current) return null;
-      setConnection({ status: 'offline', error: error.message || '无法连接宿主' });
+      setConnection({ status: 'offline', error: error.message || t('无法连接宿主') });
       setBooted(true);
       return null;
     }
-  }, [hydrateFromHost, store]);
+  }, [hydrateFromHost, store, t]);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -5021,15 +5624,15 @@ function ExpertPanel({ sessionId, store, openSession }) {
     const command = summonText.trim();
     if (!command || summonBusy) return;
     if (connection.status === 'offline') {
-      showToast('当前与宿主断连，恢复后即可发起评审。', 'warn');
+      showToast(t('当前与宿主断连，恢复后即可发起评审。'), 'warn');
       return;
     }
     if (!effectiveSessionId) {
-      showToast('当前没有在线会话；先打开一个对话，或直接输入 @专家。', 'warn');
+      showToast(t('当前没有在线会话；先打开一个对话，或直接输入 @专家。'), 'warn');
       return;
     }
     if (liveGroups.length > 0) {
-      showToast('已有评审在运行；先收尾或等它结束。', 'warn');
+      showToast(t('已有评审在运行；先收尾或等它结束。'), 'warn');
       return;
     }
     setSummonBusy(true);
@@ -5037,13 +5640,13 @@ function ExpertPanel({ sessionId, store, openSession }) {
       const res = await callHostApi('summon', 'POST', { sessionId: effectiveSessionId, command }, 20000);
       if (res.ok) {
         setSummonText('');
-        showToast(String(res.text || '已发起评审').split('\n')[0], 'ok');
+        showToast(String(res.text || t('已发起评审')).split('\n')[0], 'ok');
         await pollHost();
       } else {
-        showToast(String(res.text || '未能发起评审'), 'warn');
+        showToast(String(res.text || t('未能发起评审')), 'warn');
       }
     } catch (error) {
-      showToast(error.message || '未能发起评审', 'error');
+      showToast(error.message || t('未能发起评审'), 'error');
     } finally {
       setSummonBusy(false);
     }
@@ -5053,24 +5656,24 @@ function ExpertPanel({ sessionId, store, openSession }) {
     async (group, target, question) => {
       const targetSessionId = group.sessionId || effectiveSessionId;
       if (!targetSessionId || !target || !question) {
-        showToast('当前会话不在线，无法从面板追问。', 'warn');
+        showToast(t('当前会话不在线，无法从面板追问。'), 'warn');
         return false;
       }
       try {
         const res = await callHostApi('summon', 'POST', { sessionId: targetSessionId, command: `ask ${target} ${question}` }, 20000);
         if (res.ok) {
-          showToast(String(res.text || '已发送追问').split('\n')[0], 'ok');
+          showToast(String(res.text || t('已发送追问')).split('\n')[0], 'ok');
           await pollHost();
           return true;
         }
-        showToast(String(res.text || '追问未发送'), 'warn');
+        showToast(String(res.text || t('追问未发送')), 'warn');
         return false;
       } catch (error) {
-        showToast(error.message || '追问未发送', 'error');
+        showToast(error.message || t('追问未发送'), 'error');
         return false;
       }
     },
-    [effectiveSessionId, pollHost, showToast],
+    [effectiveSessionId, pollHost, showToast, t],
   );
 
   const handleStop = React.useCallback(
@@ -5079,15 +5682,15 @@ function ExpertPanel({ sessionId, store, openSession }) {
       setStopBusy(true);
       try {
         await callHostApi('stop', 'POST', { childId, sessionId: targetSessionId || effectiveSessionId });
-        showToast('已发送收尾信号；专家会汇总现有证据并释放主会话。', 'ok');
+        showToast(t('已发送收尾信号；专家会汇总现有证据并释放主会话。'), 'ok');
         await pollHost();
       } catch (error) {
-        showToast(error.message || '收尾请求失败', 'error');
+        showToast(error.message || t('收尾请求失败'), 'error');
       } finally {
         setStopBusy(false);
       }
     },
-    [effectiveSessionId, pollHost, showToast],
+    [effectiveSessionId, pollHost, showToast, t],
   );
 
   const handleStopAll = async () => {
@@ -5096,10 +5699,10 @@ function ExpertPanel({ sessionId, store, openSession }) {
     setStopBusy(true);
     try {
       await Promise.all(sessionIds.map((target) => callHostApi('stop', 'POST', { sessionId: target })));
-      showToast('已发送全部收尾信号。', 'ok');
+      showToast(t('已发送全部收尾信号。'), 'ok');
       await pollHost();
     } catch (error) {
-      showToast(error.message || '全部收尾失败', 'error');
+      showToast(error.message || t('全部收尾失败'), 'error');
     } finally {
       setStopBusy(false);
     }
@@ -5150,17 +5753,17 @@ function ExpertPanel({ sessionId, store, openSession }) {
   );
 
   const subtitle = hostUnknown
-    ? '未连接到 DSH 宿主；恢复后会自动刷新阵容与评审进度。'
+    ? t('未连接到 DSH 宿主；恢复后会自动刷新阵容与评审进度。')
     : !rosterReady
-      ? '先选至少 1 位取证专家；系统不会预置任何模型。'
+      ? t('先选至少 1 位取证专家；系统不会预置任何模型。')
       : liveCount > 0
-        ? `${liveCount} 个评审批次进行中 · 步数与有效工时收口保护已开启`
+        ? t('{count} 个评审批次进行中 · 步数与有效工时收口保护已开启', { count: liveCount })
         : cfg.enableArbiter !== false
-          ? '① 独立取证 → ② 交叉互审 → ③ 终裁定稿'
-          : '① 独立取证 → ② 交叉互审（终裁已关闭）';
+          ? t('① 独立取证 → ② 交叉互审 → ③ 终裁定稿')
+          : t('① 独立取证 → ② 交叉互审（终裁已关闭）');
   const scopeItems = [
-    { id: 'session', label: '本会话', count: sessionHistory.length },
-    { id: 'all', label: '全部', count: allHistory.length },
+    { id: 'session', label: t('本会话'), count: sessionHistory.length },
+    { id: 'all', label: t('全部'), count: allHistory.length },
   ];
 
   const header = h(
@@ -5170,19 +5773,19 @@ function ExpertPanel({ sessionId, store, openSession }) {
       'div',
       { className: 'ep-brand' },
       h('span', { className: 'ep-mark', 'aria-hidden': true }, h(Icon, { name: 'logo', size: 26 })),
-      h('div', { className: 'ep-brand-copy' }, h('h1', null, 'DSH 专家团'), h('p', null, subtitle)),
+      h('div', { className: 'ep-brand-copy' }, h('h1', null, t('DSH 专家团')), h('p', null, subtitle)),
     ),
     h(
       'div',
       { className: 'ep-head-right' },
       h(SegmentedControl, {
         items: [
-          { id: 'monitor', label: '运行', badge: liveCount > 0 ? String(liveCount) : undefined },
-          { id: 'settings', label: '设置', dot: !rosterReady && !hostUnknown },
+          { id: 'monitor', label: t('运行'), badge: liveCount > 0 ? String(liveCount) : undefined },
+          { id: 'settings', label: t('设置'), dot: !rosterReady && !hostUnknown },
         ],
         value: activeTab,
         onChange: handleTab,
-        ariaLabel: 'DSH 专家团视图',
+        ariaLabel: t('DSH 专家团视图'),
       }),
     ),
   );
@@ -5227,10 +5830,10 @@ function ExpertPanel({ sessionId, store, openSession }) {
                         busy: summonBusy,
                         disabledReason:
                           connection.status === 'offline'
-                            ? '当前与宿主断连，恢复后即可发起评审。'
+                            ? t('当前与宿主断连，恢复后即可发起评审。')
                             : effectiveSessionId
                               ? ''
-                              : '暂无在线会话；先打开一个对话，或在对话里直接输入 @专家。',
+                              : t('暂无在线会话；先打开一个对话，或在对话里直接输入 @专家。'),
                         targetSession,
                         selectableSessions,
                         onSelectSession: setPickedSessionId,
@@ -5277,10 +5880,10 @@ function ExpertPanel({ sessionId, store, openSession }) {
                                     setScope(nextScope);
                                     setHistoryLimit(20);
                                   },
-                                  ariaLabel: '评审记录范围',
+                                  ariaLabel: t('评审记录范围'),
                                 })
-                              : h('span', { className: 'ep-history-label' }, '历史记录'),
-                            liveGroups.length > 0 ? h('span', { className: 'ep-history-hint' }, '运行中的批次不计入历史') : null,
+                              : h('span', { className: 'ep-history-label' }, t('历史记录')),
+                            liveGroups.length > 0 ? h('span', { className: 'ep-history-hint' }, t('运行中的批次不计入历史')) : null,
                           )
                         : null,
                       displayedHistory.length > 0
@@ -5312,7 +5915,10 @@ function ExpertPanel({ sessionId, store, openSession }) {
                                     size: 'sm',
                                     icon: 'chevron',
                                     onClick: () => setHistoryLimit((n) => n + 20),
-                                    children: `显示更早的 ${Math.min(20, displayedHistory.length - historyLimit)} 条（剩余 ${displayedHistory.length - historyLimit} 条）`,
+                                    children: t('显示更早的 {count} 条（剩余 {remaining} 条）', {
+                                      count: Math.min(20, displayedHistory.length - historyLimit),
+                                      remaining: displayedHistory.length - historyLimit,
+                                    }),
                                   }),
                                 )
                               : null,
@@ -5329,16 +5935,20 @@ function ExpertPanel({ sessionId, store, openSession }) {
               );
 
   return h(
-    'div',
-    { className: 'ep-scroll-shell' },
-    h(PanelStyles),
+    I18nProvider,
+    { t },
     h(
       'div',
-      { className: 'ep-panel' },
-      header,
-      hostUnknown ? null : h(ConnectionBanner, { status: connection.status, error: connection.error, onRetry: handleRetryConnection }),
-      body,
-      h(Toast, { toast, onDismiss: dismissToast, onPause: pauseToast, onResume: resumeToast }),
+      { className: 'ep-scroll-shell' },
+      h(PanelStyles),
+      h(
+        'div',
+        { className: 'ep-panel' },
+        header,
+        hostUnknown ? null : h(ConnectionBanner, { status: connection.status, error: connection.error, onRetry: handleRetryConnection }),
+        body,
+        h(Toast, { toast, onDismiss: dismissToast, onPause: pauseToast, onResume: resumeToast }),
+      ),
     ),
   );
 }
@@ -5375,11 +5985,42 @@ function apply(ctx) {
       'span',
       {
         style: { position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
-        title: 'DSH 专家团',
+        title: translate('DSH 专家团'),
       },
       h(Icon, { name: 'logo', size }),
     );
   }
+
+  // Bind this plugin's dictionaries to DSH's live locale service. The slot
+  // entry below declares the namespace so DSH hands the panel a new `t` on
+  // every language switch, re-rendering the whole tree without a reload.
+  const localeService = (() => {
+    try {
+      return ctx.locale ?? ctx.get?.('locale');
+    } catch {
+      return undefined;
+    }
+  })();
+  if (localeService) {
+    setDefaultTranslator(createTranslator(localeService));
+    try {
+      ctx.effect(() => registerI18n({ locale: localeService }), 'expert-panel: dictionaries');
+    } catch {
+      registerI18n({ locale: localeService });
+    }
+  } else {
+    try {
+      ctx.inject(['locale'], (scope) => {
+        if (!scope.locale) return;
+        setDefaultTranslator(createTranslator(scope.locale));
+        ctx.effect(() => registerI18n({ locale: scope.locale }), 'expert-panel: dictionaries');
+      });
+    } catch {
+      /* Older hosts without a locale service keep the Chinese source copy. */
+    }
+  }
+  const hasLocale = Boolean(localeService && localeService.register);
+  const panelT = createTranslator(localeService);
 
   try {
     const ready = typeof ctx.get === 'function' ? ctx.get('modelDirectories') : null;
@@ -5398,7 +6039,10 @@ function apply(ctx) {
   });
 
   ctx.slots.inject('main', () =>
-    ctx.slots.register({ name: 'main', key: 'expert-panel' }, (props) => h(ExpertPanel, { ...props, store, openSession: openExpertSession })),
+    ctx.slots.register(
+      { name: 'main', key: 'expert-panel', ...(hasLocale ? { locale: I18N_NS } : {}) },
+      (props) => h(ExpertPanel, { ...props, store, openSession: openExpertSession }),
+    ),
   );
   ctx.slots.inject('sidebar.panellist', () =>
     ctx.slots.register(
@@ -5406,13 +6050,13 @@ function apply(ctx) {
         name: 'sidebar.panellist',
         id: 'expert-panel',
         order: 16,
-        label: () => 'DSH 专家团',
+        label: () => panelT('DSH 专家团'),
       },
       ExpertPanelIcon,
     ),
   );
 }
 
-    return { inject: ['slots', 'sessions', 'uiWorkspace'], apply };
+    return { inject: ['slots', 'sessions', 'uiWorkspace', 'locale'], apply };
   },
 });

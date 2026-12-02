@@ -1,5 +1,10 @@
 import { isValidChildId } from "./lib/contracts.js";
-import { loadPersistedSettings, savePersistedSettings } from "./lib/config-store.js";
+import {
+  loadPersistedSettings,
+  previewPersistedSettings,
+  savePersistedSettings,
+} from "./lib/config-store.js";
+import { readHostModelCatalog, validateConfigAgainstCatalog } from "./lib/model-catalog.js";
 import { createRunStore } from "./lib/run-store.js";
 
 class HttpError extends Error {
@@ -82,6 +87,19 @@ export function registerExpertPanelHttp(ctx, { config = {}, store = createRunSto
             }
             if ((req.method === "POST" || req.method === "PUT") && action === "config") {
               const body = await readJsonBody(req);
+              // Every selectable model must come from DSH's own model catalog.
+              // Validate the effective post-patch config before touching disk so
+              // a hand-written provider/model can never enter persisted settings.
+              const next = previewPersistedSettings(config, body);
+              const catalog = await readHostModelCatalog(ctx);
+              if (!catalog.ok) {
+                throw new HttpError(
+                  503,
+                  `${catalog.reason}。请先在 DSH 中配置 provider 与模型凭据，再保存专家阵容。`,
+                );
+              }
+              const verdict = validateConfigAgainstCatalog(next, catalog.groups);
+              if (!verdict.ok) throw new HttpError(400, verdict.errors.join("；"));
               savePersistedSettings(config, body);
               sendJson(res, 200, { ok: true, state: store.buildStateSnapshot(ctx) });
               return;

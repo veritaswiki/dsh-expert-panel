@@ -140,6 +140,7 @@ const BACKEND_LAYERS = new Map([
   ["lib/contracts.js", 0],
   ["lib/config-store.js", 1],
   ["lib/session-analytics.js", 1],
+  ["lib/model-catalog.js", 2],
   ["lib/prompts.js", 2],
   ["lib/run-store.js", 2],
   ["lib/expert-engine.js", 3],
@@ -149,11 +150,12 @@ const BACKEND_LAYERS = new Map([
 
 const CLIENT_LAYERS = new Map([
   ["src/client/react-shim.js", 0],
-  ["src/client/host.js", 1],
-  ["src/client/ui-kit.js", 1],
-  ["src/client/settings-view.js", 2],
-  ["src/client/monitor-view.js", 2],
-  ["src/client/app.js", 3],
+  ["src/client/i18n.js", 1],
+  ["src/client/host.js", 2],
+  ["src/client/ui-kit.js", 2],
+  ["src/client/settings-view.js", 3],
+  ["src/client/monitor-view.js", 3],
+  ["src/client/app.js", 4],
 ]);
 
 const actualLibFiles = listJsFiles("lib");

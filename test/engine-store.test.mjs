@@ -7,6 +7,25 @@ import { buildMemberSlug, createExpertEngine } from "../lib/expert-engine.js";
 import { registerExpertPanelHttp } from "../http-api.js";
 import { Config, apply as applyPlugin } from "../index.js";
 
+/** Minimal Host llm registry matching the routes used by these tests. */
+function fakeLlm() {
+  return {
+    resolveCallConfig: async () => ({}),
+    listProviders: () => [{ id: "p", name: "P" }],
+    listModels: async (provider) =>
+      provider === "p" ? [{ id: "p/a", name: "A" }, { id: "m", name: "M" }] : [],
+    resolveModelInfo: async () => ({
+      reasoning: {
+        efforts: [
+          { id: "low", name: "Low" },
+          { id: "high", name: "High" },
+        ],
+        defaultEffort: "high",
+      },
+    }),
+  };
+}
+
 function makeEngineHarness(overrides = {}) {
   const listeners = new Map();
   const interrupts = [];
@@ -28,7 +47,23 @@ function makeEngineHarness(overrides = {}) {
   const ctx = {
     get(key) {
       if (key === "agents") return { roots: () => [rootAgent], get: (id) => (id === "root" ? rootAgent : undefined) };
-      if (key === "llm") return { resolveCallConfig: async () => ({}), listProviders: () => [], listModels: async () => [] };
+      if (key === "llm") {
+        return {
+          resolveCallConfig: async () => ({}),
+          listProviders: () => [{ id: "p", name: "P" }],
+          listModels: async (provider) =>
+            provider === "p" ? [{ id: "p/a", name: "A" }, { id: "m", name: "M" }] : [],
+          resolveModelInfo: async () => ({
+            reasoning: {
+              efforts: [
+                { id: "low", name: "Low" },
+                { id: "high", name: "High" },
+              ],
+              defaultEffort: "high",
+            },
+          }),
+        };
+      }
       return undefined;
     },
     on(event, fn) {
@@ -335,7 +370,7 @@ test("panelistRole is injected once via child agent.ctx and not duplicated into 
   const ctx = {
     get(k) {
       if (k === "agents") return { roots: () => [rootAgent], get: (id) => (id === "root" ? rootAgent : undefined) };
-      if (k === "llm") return { resolveCallConfig: async () => ({}) };
+      if (k === "llm") return fakeLlm();
       return undefined;
     },
     on(name, fn) {
@@ -521,7 +556,7 @@ test("tool.execute follow-up registers controller and records interrupted status
   const ctx = {
     get(k) {
       if (k === "agents") return { roots: () => [rootAgent], get: (id) => (id === "root" ? rootAgent : undefined) };
-      if (k === "llm") return { resolveCallConfig: async () => ({}) };
+      if (k === "llm") return fakeLlm();
       return undefined;
     },
     on(name, fn) {

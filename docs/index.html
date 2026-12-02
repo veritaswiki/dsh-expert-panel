@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DSH 专家团 · 三阶段对抗式评审</title>
+  <meta name="description" data-i18n-attr="content" data-i18n="meta.description" content="主力模型卡住时，用一次带硬性收口契约的跨模型对抗式评审，产出可直接执行的裁决与工作部署指派单。">
+  <meta name="theme-color" content="#08080c">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="DSH 专家团 · DSH Expert Panel">
+  <meta property="og:description" content="三阶段对抗式评审：① 并行取证 → ② 交叉互审 → ③ 终裁定稿。所有模型只从 DSH 模型选择目录中选。">
+  <meta property="og:image" content="assets/overview.png">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">跳到主要内容</a>
+
+  <header class="site-header">
+    <a class="brand" href="#top" aria-label="DSH Expert Panel">
+      <img src="assets/icon.svg" alt="" width="34" height="34">
+      <span class="brand-copy">
+        <strong data-i18n="brand.name">DSH 专家团</strong>
+        <small data-i18n="brand.sub">dsh-expert-panel</small>
+      </span>
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      <a href="#pipeline" data-i18n="nav.pipeline">流程</a>
+      <a href="#features" data-i18n="nav.features">特性</a>
+      <a href="#models" data-i18n="nav.models">模型选择</a>
+      <a href="#install" data-i18n="nav.install">安装</a>
+      <a href="#develop" data-i18n="nav.develop">开发</a>
+    </nav>
+    <div class="header-actions">
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" data-lang="zh" aria-pressed="true">中文</button>
+        <button type="button" data-lang="en" aria-pressed="false">EN</button>
+      </div>
+      <a class="icon-link" href="https://github.com/veritaswiki/dsh-expert-panel" aria-label="GitHub">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .8a11.2 11.2 0 0 0-3.54 21.83c.56.1.77-.24.77-.54v-2.1c-3.12.68-3.78-1.33-3.78-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.68.08-.68 1.13.08 1.72 1.16 1.72 1.16 1 1.72 2.63 1.22 3.27.93.1-.73.39-1.22.71-1.5-2.49-.28-5.11-1.25-5.11-5.55 0-1.23.44-2.23 1.16-3.02-.12-.28-.5-1.43.11-2.98 0 0 .95-.3 3.1 1.15a10.8 10.8 0 0 1 5.64 0c2.15-1.45 3.1-1.15 3.1-1.15.61 1.55.23 2.7.11 2.98.72.79 1.16 1.79 1.16 3.02 0 4.31-2.63 5.27-5.13 5.55.4.35.76 1.03.76 2.08v3.08c0 .3.2.65.78.54A11.2 11.2 0 0 0 12 .8Z"/></svg>
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="pulse-dot"></span><span data-i18n="hero.eyebrow">DeepSeek Harness 插件 · 0.3.0</span></p>
+        <h1 data-i18n-html="hero.title">主力模型卡住时，<br><span>让专家团把结论<br class="mobile-break">带回来。</span></h1>
+        <p class="lead" data-i18n="hero.lead">① 并行取证 → ② 交叉互审 → ③ 终裁定稿。步数与有效工时双重收口，保证每次召唤都有结论；所有模型只从 DSH 模型选择目录中选。</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#install" data-i18n="hero.install">开始安装</a>
+          <a class="btn btn-ghost" href="https://github.com/veritaswiki/dsh-expert-panel" data-i18n="hero.github">查看 GitHub</a>
+        </div>
+        <ul class="hero-facts">
+          <li><strong>3</strong><span data-i18n="hero.fact1">阶段固定流水线</span></li>
+          <li><strong>2</strong><span data-i18n="hero.fact2">条预算收口</span></li>
+          <li><strong>1</strong><span data-i18n="hero.fact3">份可执行指派单</span></li>
+        </ul>
+      </div>
+      <figure class="hero-shot">
+        <div class="shot-frame">
+          <img src="assets/overview.png" width="1372" height="462" alt="DSH 专家团运行页截图" data-i18n-attr="alt" data-i18n="hero.shotAlt">
+        </div>
+        <figcaption data-i18n="hero.caption">运行页：一次评审 = 一张流水线卡，阶段、预算与灾备一目了然。</figcaption>
+      </figure>
+    </section>
+
+    <section class="section pipeline" id="pipeline">
+      <div class="section-head">
+        <p class="kicker" data-i18n="pipeline.kicker">固定流程</p>
+        <h2 data-i18n="pipeline.title">不是“多问几个模型”，而是一条固定的对抗流水线</h2>
+        <p class="section-lead" data-i18n="pipeline.lead">每个阶段都有明确权限与产出，交叉互审不可跳过；终裁可以关闭，只跑前两轮。</p>
+      </div>
+      <div class="pipeline-grid">
+        <article class="pipeline-card">
+          <div class="pipeline-top"><span class="stage-index">01</span><span class="tag" data-i18n="pipeline.tag1">只读 · 并行</span></div>
+          <h3 data-i18n="pipeline.c1title">并行取证</h3>
+          <p data-i18n="pipeline.c1desc">多位专家独立核查代码与证据，各自产出带行号的证据报告，不共享中间结论。</p>
+          <div class="pipeline-meta" data-i18n="pipeline.c1meta">panelists · N 位并行</div>
+        </article>
+        <article class="pipeline-card pipeline-card-accent">
+          <div class="pipeline-top"><span class="stage-index">02</span><span class="tag" data-i18n="pipeline.tag2">只读 · 强制</span></div>
+          <h3 data-i18n="pipeline.c2title">交叉互审</h3>
+          <p data-i18n="pipeline.c2desc">互审官逐条挑刺、推翻错误结论，收敛出唯一执行方案。没有旁路模式。</p>
+          <div class="pipeline-meta" data-i18n="pipeline.c2meta">reviewer · 单轮</div>
+        </article>
+        <article class="pipeline-card">
+          <div class="pipeline-top"><span class="stage-index">03</span><span class="tag" data-i18n="pipeline.tag3">可写 · 可关闭</span></div>
+          <h3 data-i18n="pipeline.c3title">终裁定稿</h3>
+          <p data-i18n="pipeline.c3desc">终裁专家最终把关，下发《裁决与后续工作部署指派单》，可直接交回主力执行。</p>
+          <div class="pipeline-meta" data-i18n="pipeline.c3meta">finalExpert · enableArbiter</div>
+        </article>
+      </div>
+    </section>
+
+    <section class="section features" id="features">
+      <div class="section-head">
+        <p class="kicker" data-i18n="features.kicker">核心特性</p>
+        <h2 data-i18n="features.title">把“不确定”压成“可执行”</h2>
+        <p class="section-lead" data-i18n="features.lead">硬收口、真灾备、单一模型来源，再加一套为状态变化设计的动效语言。</p>
+      </div>
+      <div class="feature-grid">
+        <article class="feature-card">
+          <span class="feature-icon" aria-hidden="true">◷</span>
+          <h3 data-i18n="features.f1title">硬性收口契约</h3>
+          <p data-i18n="features.f1desc">步数 60% 提示收口、有效工时 70% 锁工具、步数 100% 锁取证；零正文自动续跑一轮，仍无正文则回退推理摘要并标记空结论。绝不留空白结案。</p>
+        </article>
+        <article class="feature-card">
+          <span class="feature-icon" aria-hidden="true">⇄</span>
+          <h3 data-i18n="features.f2title">路由灾备</h3>
+          <p data-i18n="features.f2desc">专家首步 0 输出时自动切换备用路由，保留完整灾备链与原路由失败原因，面板就地可见。</p>
+        </article>
+        <article class="feature-card">
+          <span class="feature-icon" aria-hidden="true">◎</span>
+          <h3 data-i18n="features.f3title">模型目录单一来源</h3>
+          <p data-i18n="features.f3desc">取证、互审、终裁、日常主力全部读取宿主 modelDirectories；不预置、不手填、不维护第二份清单。</p>
+        </article>
+        <article class="feature-card">
+          <span class="feature-icon" aria-hidden="true">文</span>
+          <h3 data-i18n="features.f4title">中英双语界面</h3>
+          <p data-i18n="features.f4desc">跟随 DSH 语言设置即时切换；设置、运行、追问、裁决/轨迹/任务单与 ARIA 标签全部覆盖。</p>
+        </article>
+        <article class="feature-card">
+          <span class="feature-icon" aria-hidden="true">≈</span>
+          <h3 data-i18n="features.f5title">Apple 级动效</h3>
+          <p data-i18n="features.f5desc">4 档时长、4 条曲线、3 档位移；只动 transform / opacity / clip-path，尊重 prefers-reduced-motion。</p>
+        </article>
+        <article class="feature-card">
+          <span class="feature-icon" aria-hidden="true">Aa</span>
+          <h3 data-i18n="features.f6title">可访问性</h3>
+          <p data-i18n="features.f6desc">深浅色 WCAG AA、390px 手机、键盘导航、44px 触控区与清晰焦点环。</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section models" id="models">
+      <div class="models-copy">
+        <p class="kicker" data-i18n="models.kicker">模型选择</p>
+        <h2 data-i18n="models.title">所有可选模型，都来自 DSH 自己的模型选择。</h2>
+        <p class="section-lead" data-i18n="models.lead">设置页的专家下拉读取宿主 modelDirectories —— 和新会话窗口选模型是同一份目录、同一份 provider 显示名与推理档位。插件不维护第二份模型清单。</p>
+        <ul class="check-list">
+          <li data-i18n="models.b1">保存前校验：Host 用 llm.listProviders / listModels / resolveModelInfo 校验每条路由与推理档位。</li>
+          <li data-i18n="models.b2">运行前再校验：手改配置文件也无法绕过；未列出的模型不会启动。</li>
+          <li data-i18n="models.b3">目录不可用就失败关闭：显示降级提示与「重新加载模型目录」，不退回手填。</li>
+          <li data-i18n="models.b4">/expert routes 只打印 DSH 目录，并明确不支持手填未列出的路由。</li>
+        </ul>
+        <p class="micro-note" data-i18n="models.note">仓库不预置任何 provider / model。第一次使用先去设置页选阵容。</p>
+      </div>
+      <div class="model-mock" aria-hidden="true">
+        <div class="mock-head">
+          <span class="mock-title" data-i18n="models.mockTitle">DSH 模型选择</span>
+          <span class="mock-badge" data-i18n="models.mockBadge">与新会话窗口同源</span>
+        </div>
+        <div class="mock-group">
+          <span class="mock-provider">DeepSeek</span>
+          <div class="mock-row mock-row-on"><span class="mock-dot"></span><span>deepseek-chat</span><span class="mock-check">✓</span></div>
+          <div class="mock-row mock-row-on"><span class="mock-dot"></span><span>deepseek-reasoner</span><span class="mock-check">✓</span></div>
+        </div>
+        <div class="mock-effort">
+          <span data-i18n="models.mockEffort">推理档位</span>
+          <span class="mock-chip" data-i18n="models.mockDefault">默认</span><span class="mock-chip mock-chip-on" data-i18n="models.mockHigh">高</span>
+        </div>
+        <div class="mock-foot" data-i18n="models.mockFoot">仅列出宿主目录中的模型与档位</div>
+      </div>
+    </section>
+
+    <section class="section motion">
+      <div class="section-head">
+        <p class="kicker" data-i18n="motion.kicker">交互与动效</p>
+        <h2 data-i18n="motion.title">动效不是装饰，是状态的语法。</h2>
+        <p class="section-lead" data-i18n="motion.lead">所有过渡都为“发生了什么”服务：阶段推进、预算锁定、灾备切换、同步成功或失败。</p>
+      </div>
+      <div class="stat-row">
+        <div class="stat"><strong>90–360<span>ms</span></strong><small data-i18n="motion.s1">4 档时长</small></div>
+        <div class="stat"><strong>4</strong><small data-i18n="motion.s2">条缓动曲线</small></div>
+        <div class="stat"><strong>3</strong><small data-i18n="motion.s3">档位移</small></div>
+        <div class="stat"><strong>0</strong><small data-i18n="motion.s4">布局抖动（CLS）</small></div>
+      </div>
+      <div class="motion-notes">
+        <p data-i18n="motion.n1">只动合成层属性：clip-path 滑动指示器、translateX 骨架光扫、scaleX 进度条、0fr ↔ 1fr 高度过渡。</p>
+        <p data-i18n="motion.n2">数值用 requestAnimationFrame 直接写 DOM + tabular-nums，零 React 帧重渲染。</p>
+        <p data-i18n="motion.n3">57 卡滚动与切换压测稳定；prefers-reduced-motion 下只保留状态色与文案切换。</p>
+      </div>
+    </section>
+
+    <section class="section install" id="install">
+      <div class="section-head">
+        <p class="kicker" data-i18n="install.kicker">安装</p>
+        <h2 data-i18n="install.title">三步开始</h2>
+        <p class="section-lead" data-i18n="install.lead">插件不预置模型；装好后先选阵容，再召唤。</p>
+      </div>
+      <ol class="steps">
+        <li class="step">
+          <span class="step-no">1</span>
+          <div>
+            <h3 data-i18n="install.s1title">安装插件</h3>
+            <p data-i18n="install.s1desc">在 DSH 里让 Agent 用 plugin_manager 安装，或从源码挂到 profile。</p>
+            <pre><code>plugin_manager · install_bundle
+target: github:veritaswiki/dsh-expert-panel
+
+git clone https://github.com/veritaswiki/dsh-expert-panel.git
+cd dsh-expert-panel
+dsh plugin --profile web add .</code></pre>
+          </div>
+        </li>
+        <li class="step">
+          <span class="step-no">2</span>
+          <div>
+            <h3 data-i18n="install.s2title">选阵容</h3>
+            <p data-i18n="install.s2desc">打开「设置 → DSH 专家团 → 设置」，从宿主模型目录至少选 1 位取证专家；终裁 / 互审 / 日常主力同理。</p>
+            <pre><code>/expert routes   # 只看 DSH 模型目录
+/expert status   # 查看当前阵容</code></pre>
+          </div>
+        </li>
+        <li class="step">
+          <span class="step-no">3</span>
+          <div>
+            <h3 data-i18n="install.s3title">召唤</h3>
+            <p data-i18n="install.s3desc">在对话里说「@专家 帮我看看」，或在面板描述卡点后点「发起评审」。</p>
+            <pre><code>/expert 这个并发 bug 已经排查两次仍未定位
+/expert ask last 继续核查第 42 行的锁顺序</code></pre>
+          </div>
+        </li>
+      </ol>
+      <p class="release-note" data-i18n="install.note">npm 最新稳定版为 0.2.1；仓库 main 为 0.3.0。v0.3.0 验收后单独发布，安装优先用 GitHub spec 或本地路径。</p>
+    </section>
+
+    <section class="section develop" id="develop">
+      <div class="develop-copy">
+        <p class="kicker" data-i18n="develop.kicker">开发与验证</p>
+        <h2 data-i18n="develop.title">为长期维护而设计</h2>
+        <p class="section-lead" data-i18n="develop.lead">分层无环架构、确定性客户端打包、单一事实源契约，并由 arch-check 在 CI 中自动防回归。</p>
+        <div class="cmd-grid">
+          <code>npm test</code>
+          <code>npm run build:client</code>
+          <code>npm run audit:paths</code>
+          <code>npm run check:sanitize</code>
+        </div>
+        <p class="micro-note" data-i18n="develop.note">84 个契约 / 引擎 / 存储 / HTTP / 前端 / i18n 单测；CI 覆盖 Node 20 与 22。</p>
+      </div>
+      <div class="arch-card" aria-hidden="true">
+        <div class="arch-row"><span>L0</span><code>contracts.js</code><em data-i18n="develop.arch1">纯契约</em></div>
+        <div class="arch-row"><span>L1</span><code>config-store · analytics</code><em data-i18n="develop.arch2">持久化 / 摘要</em></div>
+        <div class="arch-row"><span>L2</span><code>model-catalog · prompts · runs</code><em data-i18n="develop.arch3">目录 / 提示 / 记录</em></div>
+        <div class="arch-row"><span>L3</span><code>expert-engine</code><em data-i18n="develop.arch4">三阶段引擎</em></div>
+        <div class="arch-row"><span>L4</span><code>http-api</code><em data-i18n="develop.arch5">信任围栏</em></div>
+        <div class="arch-row"><span>L5</span><code>index.js</code><em data-i18n="develop.arch6">插件装配</em></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-brand">
+      <img src="assets/icon.svg" alt="" width="28" height="28">
+      <span><strong data-i18n="brand.name">DSH 专家团</strong> · <span data-i18n="footer.tagline">为 DeepSeek Harness 而做</span></span>
+    </div>
+    <div class="footer-links">
+      <a href="https://github.com/veritaswiki/dsh-expert-panel" data-i18n="footer.github">GitHub</a>
+      <a href="https://www.npmjs.com/package/dsh-expert-panel">npm</a>
+      <a href="https://github.com/veritaswiki/dsh-expert-panel/blob/main/README.md" data-i18n="footer.readme">中文 README</a>
+      <a href="https://github.com/veritaswiki/dsh-expert-panel/blob/main/README.en.md" data-i18n="footer.readmeEn">English README</a>
+      <a href="https://github.com/veritaswiki/dsh-expert-panel/blob/main/LICENSE">MIT</a>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
