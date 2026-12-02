@@ -151,7 +151,7 @@ The UI is verified with Playwright + Chromium mounting the real `client.js` agai
 - **Cross-model latency is real.** End-to-end is usually tens of seconds to several minutes; budget limits force a staged conclusion.
 - **Not a diff-level code review.** It produces a root-cause verdict and a work dispatch, not a line-by-line patch review.
 - **The model picker depends on the host model-selection package.** If the host catalog is empty, the UI shows a degraded state and a reload button; it never falls back to hand-typed routes.
-- **You must configure the roster.** With no panelists and no final expert, `/expert`, `consult_expert_panel`, and the system prompt all return the same setup hint; no implicit default model is used. A single configured expert doubles as evidence, reviewer, and arbiter.
+- **You must configure the roster.** With no configured `panelists`, `/expert`, `consult_expert_panel`, and the system prompt all return the same setup hint; no implicit default model is used. A single configured panelist doubles as evidence, reviewer, and arbiter.
 
 ## License
 

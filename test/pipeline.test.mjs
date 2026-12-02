@@ -11,6 +11,11 @@ fs.mkdirSync(path.join(process.env.DSH_HOME, "state"), { recursive: true });
 
 const PKG = new URL("../index.js", import.meta.url).pathname;
 const { Config, apply: applyPlugin } = await import(PKG);
+const { applySettingsPatch } = await import(new URL("../lib/contracts.js", import.meta.url).href);
+const { loadPersistedSettings, savePersistedSettings } = await import(new URL("../lib/config-store.js", import.meta.url).href);
+const { buildRunGroups } = await import(new URL("../lib/session-analytics.js", import.meta.url).href);
+const { createRunStore } = await import(new URL("../lib/run-store.js", import.meta.url).href);
+const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url).href);
 
 /** Minimal Cordis-shaped ctx that records registrations and can drive the tool. */
 function makeContext(agentOutputText = "### 结论\n根因已定位。") {
@@ -116,7 +121,8 @@ test("activation registers the tool, prompt section, trigger context and command
   assert.equal(state.tool.name, "consult_expert_panel");
   assert.ok(state.sections.length >= 1, "system prompt section registered");
   assert.ok(state.contexts.length >= 1, "trigger context registered");
-  assert.equal(state.commands.length, 2, "/expert and its alias");
+  assert.equal(state.commands.length, 1, "only canonical /expert command registered");
+  assert.equal(state.commands[0].name, "expert");
 });
 
 test("prompt section renders non-empty roster text", () => {
@@ -218,26 +224,24 @@ test("only panelists configured: the first panelist doubles as arbiter", async (
 
 /* ---------- 设置页「用宿主模型选择器选一条模型」→ 落盘 ---------- */
 
-test("picker selection persists exactly as { provider, model, label, reasoningEffort }", async () => {
-  const httpApi = await import(new URL("../http-api.js", import.meta.url).href);
+test("picker selection persists exactly as { provider, model, label, reasoningEffort }", () => {
   const picked = { label: "Model X", provider: "prov", model: "prov/x", reasoningEffort: "high" };
   const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [] };
 
   // 选择器可能带上视图字段（supportsEffort 之类），落盘时必须被丢掉
-  httpApi.applySettingsPatch(config, { finalExpert: { ...picked, supportsEffort: true } });
+  applySettingsPatch(config, { finalExpert: { ...picked, supportsEffort: true } });
   assert.deepEqual(config.finalExpert, picked, "view-only fields are not persisted");
 
-  httpApi.savePersistedSettings(config, {});
+  savePersistedSettings(config, {});
   const reloaded = { ...config, finalExpert: undefined };
-  httpApi.loadPersistedSettings(reloaded);
+  loadPersistedSettings(reloaded);
   assert.deepEqual(reloaded.finalExpert, picked, "round-trips through the settings file");
   assert.deepEqual(reloaded.panelists, []);
 });
 
-test("multi-select of panelists keeps the persisted entry shape", async () => {
-  const httpApi = await import(new URL("../http-api.js", import.meta.url).href);
+test("multi-select of panelists keeps the persisted entry shape", () => {
   const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [] };
-  httpApi.applySettingsPatch(config, {
+  applySettingsPatch(config, {
     panelists: [
       { label: "Model A", provider: "p", model: "p/a" },
       { label: "Model B", provider: "p", model: "p/b", reasoningEffort: "low" },
@@ -249,17 +253,16 @@ test("multi-select of panelists keeps the persisted entry shape", async () => {
   ]);
 });
 
-test("clearing a selection falls back to the first panelist (or unconfigured)", async () => {
-  const httpApi = await import(new URL("../http-api.js", import.meta.url).href);
+test("clearing a selection falls back to the first panelist (or unconfigured)", () => {
   const kept = { label: "Model A", provider: "p", model: "p/a" };
   const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [kept] };
-  httpApi.applySettingsPatch(config, { finalExpert: kept });
-  httpApi.applySettingsPatch(config, { finalExpert: { label: "", provider: "", model: "" } });
+  applySettingsPatch(config, { finalExpert: kept });
+  applySettingsPatch(config, { finalExpert: { label: "", provider: "", model: "" } });
   assert.deepEqual(config.finalExpert, kept, "clearing follows the first panelist");
 
   const empty = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [] };
-  httpApi.applySettingsPatch(empty, { finalExpert: kept });
-  httpApi.applySettingsPatch(empty, { finalExpert: null });
+  applySettingsPatch(empty, { finalExpert: kept });
+  applySettingsPatch(empty, { finalExpert: null });
   assert.deepEqual(empty.finalExpert, { label: "终裁专家", provider: "", model: "" }, "no roster leaves an explicit unconfigured slot");
 });
 
@@ -309,7 +312,6 @@ test("client refreshes parent projections using the 0.2.2 sessions contract", ()
 /* Invoke the registered handler directly: no socket or server is started. */
 for (const rejection of [401, 403]) {
   test(`HTTP trust fence returns ${rejection} before URL, body or data access`, async () => {
-    const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
     let handler;
     let checkedRequest;
     const ctx = {
@@ -323,7 +325,7 @@ for (const rejection of [401, 403]) {
       },
       get() { assert.fail("rejected request must not read host data"); },
     };
-    registerExpertPanelHttp(ctx, { config: {}, expertChildren: new Map(), manualControllers: new Map() });
+    registerExpertPanelHttp(ctx, { config: {}, store: createRunStore({}) });
     const req = {
       headers: {},
       get url() { assert.fail("rejected request must not parse its URL"); },
@@ -343,7 +345,6 @@ for (const rejection of [401, 403]) {
 }
 
 test("HTTP trust fence allows an admitted request through to dispatch", async () => {
-  const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
   let handler;
   let checks = 0;
   registerExpertPanelHttp({
@@ -354,7 +355,7 @@ test("HTTP trust fence allows an admitted request through to dispatch", async ()
         webServer: { register(route) { handler = route.handler; return () => {}; } },
       });
     },
-  }, { config: {}, expertChildren: new Map(), manualControllers: new Map() });
+  }, { config: {}, store: createRunStore({}) });
   let status;
   let payload;
   await handler({ url: "/expert-panel/api/unknown", method: "GET", headers: {} }, {
@@ -368,8 +369,7 @@ test("HTTP trust fence allows an admitted request through to dispatch", async ()
 
 /* ---------- 三阶段运行聚合、预算与路由灾备 ---------- */
 
-test("run groups fold child sessions into one three-stage pipeline", async () => {
-  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+test("run groups fold child sessions into one three-stage pipeline", () => {
   const runs = new Map([
     [
       "r1",
@@ -399,8 +399,7 @@ test("run groups fold child sessions into one three-stage pipeline", async () =>
   assert.equal(groups[0].stages[0].experts[0].budget?.maxSteps, undefined, "budget is exposed on flat runs, not duplicated in groups");
 });
 
-test("run groups mark skipped arbiter and surface failover + locks", async () => {
-  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+test("run groups mark skipped arbiter and surface failover + locks", () => {
   const runs = new Map([
     ["r2", { runId: "r2", parentId: "s1", tier: "review_no_arbiter", status: "running", startedAt: 2000, experts: ["A"], childIds: ["c1"] }],
   ]);
@@ -429,19 +428,17 @@ test("run groups mark skipped arbiter and surface failover + locks", async () =>
   assert.equal(groups[0].stages[0].experts[0].stepLocked, true);
 });
 
-test("settings accept the full 90-step budget and reject out-of-range values", async () => {
-  const httpApi = await import(new URL("../http-api.js", import.meta.url).href);
+test("settings accept the full 90-step budget and reject out-of-range values", () => {
   const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [] };
-  httpApi.applySettingsPatch(config, { maxStepsPerExpert: 90 });
+  applySettingsPatch(config, { maxStepsPerExpert: 90 });
   assert.equal(config.maxStepsPerExpert, 90);
-  httpApi.applySettingsPatch(config, { maxStepsPerExpert: 91 });
+  applySettingsPatch(config, { maxStepsPerExpert: 91 });
   assert.equal(config.maxStepsPerExpert, 90, "out-of-range value is ignored");
-  httpApi.applySettingsPatch(config, { expertTimeoutSeconds: 59 });
+  applySettingsPatch(config, { expertTimeoutSeconds: 59 });
   assert.equal(config.expertTimeoutSeconds, 1800, "timeout below one minute is ignored");
 });
 
 test("panel summon endpoint calls the registered /expert handler with the live agent", async () => {
-  const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
   let handler;
   let seen;
   const agent = { id: "sess-1" };
@@ -460,9 +457,7 @@ test("panel summon endpoint calls the registered /expert handler with the live a
   };
   registerExpertPanelHttp(ctx, {
     config: {},
-    expertChildren: new Map(),
-    manualControllers: new Map(),
-    runs: new Map(),
+    store: createRunStore({}),
     handleCommand: async (invocation) => {
       seen = invocation;
       return { kind: "success", text: "已启动" };
@@ -489,7 +484,6 @@ test("panel summon endpoint calls the registered /expert handler with the live a
 });
 
 test("panel summon endpoint reports an offline session instead of faking success", async () => {
-  const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
   let handler;
   const ctx = {
     inject(_deps, mount) {
@@ -503,9 +497,7 @@ test("panel summon endpoint reports an offline session instead of faking success
   };
   registerExpertPanelHttp(ctx, {
     config: {},
-    expertChildren: new Map(),
-    manualControllers: new Map(),
-    runs: new Map(),
+    store: createRunStore({}),
     handleCommand: async () => ({ kind: "success", text: "should not run" }),
   });
   const body = JSON.stringify({ sessionId: "gone", command: "hi" });
@@ -526,8 +518,7 @@ test("panel summon endpoint reports an offline session instead of faking success
   assert.match(payload.error, /当前会话不在线/);
 });
 
-test("run groups keep the pipeline verdict authoritative over child success", async () => {
-  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+test("run groups keep the pipeline verdict authoritative over child success", () => {
   const mk = (runStatus, childStatus) => {
     const runs = new Map([
       ["r", { runId: "r", parentId: "s", tier: "review", status: runStatus, startedAt: 1, experts: ["A"], childIds: ["c1"] }],
@@ -542,8 +533,7 @@ test("run groups keep the pipeline verdict authoritative over child success", as
   assert.equal(mk("done", "completed").status, "completed");
 });
 
-test("run groups mark partial stages and recover completed failover chains", async () => {
-  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+test("run groups mark partial stages and recover completed failover chains", () => {
   const runs = new Map([
     ["r", { runId: "r", parentId: "s", tier: "review", status: "done", startedAt: 1, experts: ["A", "B", "C"], childIds: ["a", "b", "c"] }],
   ]);
@@ -564,34 +554,33 @@ test("run groups mark partial stages and recover completed failover chains", asy
   assert.equal(degraded.stages[0].state, "degraded", "one unrecovered failure is partial completion, not done");
 });
 
-test("follow-first is persistent across roster changes and survives reload", async () => {
-  const httpApi = await import(new URL("../http-api.js", import.meta.url).href);
+test("follow-first is persistent across roster changes and survives reload", () => {
   const a = { label: "A", provider: "p", model: "p/a" };
   const b = { label: "B", provider: "p", model: "p/b" };
   const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [a] };
-  httpApi.applySettingsPatch(config, { finalExpert: null, reviewer: null });
+  applySettingsPatch(config, { finalExpert: null, reviewer: null });
   assert.equal(config.finalAuto, true);
   assert.equal(config.reviewerAuto, true);
   assert.deepEqual(config.finalExpert, a);
-  httpApi.applySettingsPatch(config, { panelists: [b] });
+  applySettingsPatch(config, { panelists: [b] });
   assert.deepEqual(config.finalExpert, b, "auto follows the new first panelist");
   assert.deepEqual(config.reviewer, b);
-  httpApi.applySettingsPatch(config, { finalExpert: a, reviewer: a });
+  applySettingsPatch(config, { finalExpert: a, reviewer: a });
   assert.equal(config.finalAuto, false);
-  httpApi.applySettingsPatch(config, { panelists: [b] });
+  applySettingsPatch(config, { panelists: [b] });
   assert.deepEqual(config.finalExpert, a, "an explicit pick does not follow roster changes");
 
   const file = path.join(process.env.DSH_HOME, "state", "expert-panel-settings.json");
   try {
-    httpApi.applySettingsPatch(config, { panelists: [a], finalExpert: null, reviewer: null });
-    httpApi.savePersistedSettings(config, {});
+    applySettingsPatch(config, { panelists: [a], finalExpert: null, reviewer: null });
+    savePersistedSettings(config, {});
     const saved = JSON.parse(fs.readFileSync(file, "utf8"));
     assert.equal(saved.finalAuto, true);
     assert.equal(saved.finalExpert, null);
     assert.equal(saved.reviewerAuto, true);
     assert.equal(saved.reviewer, null);
     const fresh = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [a] };
-    httpApi.loadPersistedSettings(fresh);
+    loadPersistedSettings(fresh);
     assert.equal(fresh.finalAuto, true);
     assert.deepEqual(fresh.finalExpert, a, "loading resolves the current first panelist");
     assert.deepEqual(fresh.reviewer, a);
@@ -600,8 +589,7 @@ test("follow-first is persistent across roster changes and survives reload", asy
   }
 });
 
-test("malformed clear patches keep the previous route", async () => {
-  const { applySettingsPatch } = await import(new URL("../http-api.js", import.meta.url).href);
+test("malformed clear patches keep the previous route", () => {
   const a = { label: "A", provider: "p", model: "p/a" };
   const config = { enableArbiter: true, requireApproval: true, maxStepsPerExpert: 30, expertTimeoutSeconds: 1800, panelists: [a], finalExpert: a, reviewer: a };
   for (const patch of [
@@ -657,8 +645,7 @@ test("/expert command launches all configured panelists without TDZ crash and fo
   assert.equal(seenPrompts[3].prompt[0], imgAttachment, "attachments are forwarded to Stage 3 arbiter");
 });
 
-test("patching panelists from 1 to 3 keeps maxPanelists in sync", async () => {
-  const { applySettingsPatch } = await import(new URL("../http-api.js", import.meta.url).href);
+test("patching panelists from 1 to 3 keeps maxPanelists in sync", () => {
   const config = { maxPanelists: 1, panelists: [{ label: "A", provider: "p", model: "p/a" }] };
   applySettingsPatch(config, {
     panelists: [
@@ -712,8 +699,7 @@ test("failover subagent label reflects the fallback expert rather than the faile
   assert.ok(!failoverLabel.includes("BrokenOne"), `must not retain failed model name: ${failoverLabel}`);
 });
 
-test("buildRunGroups surfaces followup runs via childIds and preserves interrupted status", async () => {
-  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
+test("buildRunGroups surfaces followup runs via childIds and preserves interrupted status", () => {
   const runs = new Map([
     ["f1", { runId: "f1", parentId: "s1", tier: "followup", status: "running", startedAt: 2000, experts: ["A"], childIds: ["c1"] }],
     ["i1", { runId: "i1", parentId: "s1", tier: "review_no_arbiter", status: "done", startedAt: 1000, experts: ["A"], childIds: ["c2"] }],
@@ -732,7 +718,6 @@ test("buildRunGroups surfaces followup runs via childIds and preserves interrupt
 });
 
 test("POST /api/stop only interrupts running children and leaves completed runs untouched", async () => {
-  const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
   let handler;
   const interruptedIds = [];
   const children = new Map([
@@ -768,9 +753,11 @@ test("POST /api/stop only interrupts running children and leaves completed runs 
   };
   registerExpertPanelHttp(ctx, {
     config: {},
-    expertChildren: children,
-    manualControllers: new Map([["sess-1", new Set([controller])]]),
-    runs,
+    store: createRunStore({}, {
+      expertChildren: children,
+      manualControllers: new Map([["sess-1", new Set([controller])]]),
+      runs,
+    }),
   });
   let status;
   let payload;
@@ -832,7 +819,6 @@ test("multi-route failover never ping-pongs infinitely when every panelist fails
 });
 
 test("buildRunGroups and /api/state isolate followupChild from original completed run", async () => {
-  const { buildRunGroups, registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url).href);
   const origChild = {
     runId: "r-orig",
     parentId: "s1",
@@ -914,9 +900,11 @@ test("buildRunGroups and /api/state isolate followupChild from original complete
   };
   registerExpertPanelHttp(ctx, {
     config: { maxStepsPerExpert: 30 },
-    expertChildren: children,
-    manualControllers: new Map(),
-    runs,
+    store: createRunStore({ maxStepsPerExpert: 30 }, {
+      expertChildren: children,
+      manualControllers: new Map(),
+      runs,
+    }),
   });
   let status;
   let snapshot;
@@ -931,7 +919,6 @@ test("buildRunGroups and /api/state isolate followupChild from original complete
 });
 
 test("POST /api/stop with both {childId, sessionId} during active followup leaves completed parent meta intact", async () => {
-  const { registerExpertPanelHttp } = await import(new URL("../http-api.js", import.meta.url));
   let handler;
   const interruptedIds = [];
   const parentMeta = {
@@ -973,9 +960,11 @@ test("POST /api/stop with both {childId, sessionId} during active followup leave
   };
   registerExpertPanelHttp(ctx, {
     config: {},
-    expertChildren: children,
-    manualControllers: new Map(),
-    runs: new Map(),
+    store: createRunStore({}, {
+      expertChildren: children,
+      manualControllers: new Map(),
+      runs: new Map(),
+    }),
   });
   let status;
   await handler(
@@ -999,7 +988,6 @@ test("POST /api/stop with both {childId, sessionId} during active followup leave
 
 test("stopping mid-pipeline prevents Stage 2/3 from spawning and reports interrupted status", async () => {
   const { ctx, state, rootAgent } = makeContext();
-  const { buildRunGroups } = await import(new URL("../http-api.js", import.meta.url).href);
   const spawnedStages = [];
   const ac = new AbortController();
   ctx.subagents.startActivation = async (spec) => {

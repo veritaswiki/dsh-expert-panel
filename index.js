@@ -11,7 +11,6 @@ import { buildLiveSessionDigest, extractTextFromBlocks, truncateText } from "./l
 import {
   CATEGORY_LABELS,
   COMMAND_NAME,
-  LEGACY_COMMAND_NAME,
   SECTION_NAME,
   SECTION_ORDER,
   TIER_LABELS,
@@ -68,10 +67,6 @@ function parseExpertCommand(rawInput) {
       target: tokens[1] ?? "",
       question: tokens.slice(2).join(" "),
     };
-  }
-  // 旧的 solo / final 子命令已废弃：一律走多轮评审，多余的关键字当作问题描述的一部分。
-  if (/^(panel|review|diagnose)$/.test(head)) {
-    return { kind: "run", contextMode: ctxMode, instruction: tokens.slice(1).join(" ") };
   }
   return { kind: "run", contextMode: ctxMode, instruction: withoutFlag };
 }
@@ -432,7 +427,7 @@ export function apply(ctx, rawConfig = {}) {
     },
   });
 
-  // ---- human command: /expert (with /argon kept as an alias) ----
+  // ---- human command: /expert ----
   async function handleCommand(invocation) {
     const parent = invocation.agent;
     const root = resolveRootAgent(ctx, parent) ?? parent;
@@ -686,7 +681,6 @@ export function apply(ctx, rawConfig = {}) {
       handler: handleCommand,
     };
     cmdCtx.commands.register({ name: COMMAND_NAME, ...definition });
-    cmdCtx.commands.register({ name: LEGACY_COMMAND_NAME, ...definition });
   });
 
   // Register host HTTP management & history API behind Connection's trust fence.

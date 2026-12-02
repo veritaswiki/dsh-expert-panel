@@ -1,9 +1,6 @@
-import { applySettingsPatch, isValidChildId } from "./lib/contracts.js";
+import { isValidChildId } from "./lib/contracts.js";
 import { loadPersistedSettings, savePersistedSettings } from "./lib/config-store.js";
-import { buildRunGroups } from "./lib/session-analytics.js";
 import { createRunStore } from "./lib/run-store.js";
-
-export { applySettingsPatch, buildRunGroups, loadPersistedSettings, savePersistedSettings };
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -48,16 +45,7 @@ function resolveOnlineAgent(ctx, sessionId) {
   }
 }
 
-export function registerExpertPanelHttp(ctx, deps = {}) {
-  const { config = {}, handleCommand } = deps;
-  const store =
-    deps.store ??
-    createRunStore(config, {
-      expertChildren: deps.expertChildren,
-      manualControllers: deps.manualControllers,
-      runs: deps.runs,
-    });
-
+export function registerExpertPanelHttp(ctx, { config = {}, store = createRunStore(config), handleCommand } = {}) {
   // Load persisted UI settings immediately on plugin activation
   loadPersistedSettings(config);
 

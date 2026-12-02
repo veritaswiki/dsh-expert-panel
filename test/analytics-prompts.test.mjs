@@ -223,4 +223,15 @@ test("prompts stay truthful and sync version from package.json", () => {
     { enableArbiter: true },
   );
   assert.equal(triggerMiss, "");
+
+  assert.ok(!mainSection.toLowerCase().includes("argon"), "main prompt must not advertise removed @argon alias");
+  const legacyArgonMiss = detectSummonTrigger(
+    {
+      snapshotEvents: () => [
+        { type: "user/message", data: { source: { kind: "user" }, content: [{ type: "text", text: "@argon check this" }] } },
+      ],
+    },
+    { enableArbiter: true },
+  );
+  assert.equal(legacyArgonMiss, "", "removed @argon trigger must not fire");
 });

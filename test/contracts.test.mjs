@@ -80,16 +80,16 @@ test("contracts: normalizeConfig, resolveEffectiveRoles, and buildSavePayload st
   assert.equal(target.finalAuto, true);
   assert.deepEqual(target.finalExpert, a);
 
-  // Explicit empty panelists must stay empty even if finalExpert is present (host/client parity),
-  // whereas omitted panelists retains legacy fallback to [finalExpert].
+  // panelists is the sole roster source of truth: neither explicit [] nor omitted panelists
+  // should ever synthesize panelists from finalExpert.
   const explicitEmpty = normalizeConfig({ panelists: [], finalExpert: b, finalAuto: false });
   assert.deepEqual(explicitEmpty.panelists, []);
   assert.equal(hasRoster(explicitEmpty), false);
   assert.deepEqual(buildSavePayload(explicitEmpty).panelists, []);
 
-  const legacyFinalOnly = normalizeConfig({ finalExpert: b });
-  assert.deepEqual(legacyFinalOnly.panelists, [b]);
-  assert.equal(hasRoster(legacyFinalOnly), true);
+  const finalOnly = normalizeConfig({ finalExpert: b });
+  assert.deepEqual(finalOnly.panelists, []);
+  assert.equal(hasRoster(finalOnly), false);
 });
 
 test("contracts: computeStageState and dedupeFailoverEvents track multi-hop failover chains", () => {

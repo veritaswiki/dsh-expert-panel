@@ -315,11 +315,17 @@ for (const relFile of allTrackedFiles) {
   if (/dsh-expert-panel\s+0\.\d+/.test(src)) {
     fail(`SSoT violation: ${relFile} hardcodes plugin version string (use PLUGIN_VERSION from lib/config-store.js)`);
   }
+  if (/\bargon\b/i.test(src)) {
+    fail(`Deprecation violation: ${relFile} references removed legacy 'argon' alias`);
+  }
 }
 
 const httpApiSrc = readRel("http-api.js");
 if (/\bexpertChildren\.set\(|\bruns\.set\(|\bmanualControllers\.set\(/.test(httpApiSrc)) {
   fail("State ownership violation: http-api.js must not mutate raw runtime Maps directly (delegate to lib/run-store.js)");
+}
+if (/^\s*export\s*\{/m.test(httpApiSrc)) {
+  fail("Canonical module violation: http-api.js must not re-export lib/* helpers (import directly from lib/)");
 }
 
 // ── 4. Client Bundle Freshness & Runtime Load Verification ──────────────────

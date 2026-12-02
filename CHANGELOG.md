@@ -36,11 +36,14 @@
 - 修复空搜索框清除按钮半透明残留、工具胶囊截断缺省略号、浅色模式分段控件内凹槽与滚动背景、深色主按钮/完成节点对比度与 Markdown 引用块/`####` 标题渲染问题。
 - 修复 `localStorage` 首次同步覆盖宿主配置、`maxStepsPerExpert` 与只读 20 步隐形夹紧不一致、清理过期文案与硬编码模型名。
 
+- **架构分层与单一事实源治理**：后端重构为严格无环分层深模块（`lib/contracts.js` 纯同构领域契约 → `lib/config-store.js` & `lib/session-analytics.js` → `lib/prompts.js` & `lib/run-store.js` → `lib/expert-engine.js` → 薄适配层 `http-api.js` / `index.js`）；前端拆分为 `src/client/*` + `src/client/panel.css`，通过零外部依赖 `scripts/build-client.mjs`（ESM 严格校验、跨文件顶层标识符冲突检测、字节保真 `EP_CSS` 前置）确定性拼装为 `client.js`；引入机器强制架构门禁 `scripts/arch-check.mjs` 并接入 `npm test`、CI 与发布流水线。
+- **彻底清理历史兼容层（Breaking）**：移除旧命令别名 `/argon`、旧触发词 `@argon` / `argon` 与旧工具名 `consult_argon_specialist`；移除 `normalizeConfig` 中仅配 `finalExpert` 时反推 `panelists` 的旧回退逻辑（以 `panelists` 为唯一阵容事实源）；移除 `/expert` 对 `panel`/`review`/`diagnose` 首词的隐式剥离与 `http-api.js` 内部转发重导出兼容层。
+
 ### Verified
 
-- `npm test`：38 个用例全部通过（语法、流水线、`/expert` TDZ 与全阶段附件透传、`maxPanelists` 同步、灾备标签与循环终止、`/api/stop` 运行态与追问隔离、中途收尾不进入后续阶段、追问隔离与收尾聚合、设置清空与自动跟随、summon 信任围栏）。
-- `npm run audit:paths` 与 `node scripts/sanitize-check.mjs`：通过（0 hits）。
-- Playwright + Chromium 实机交互与视觉巡检：空阵容、空目录、取证排序/锁定/搜索、保存失败防轮询回滚与重试、单/多/零会话绑定、运行中双锁与灾备、收尾安全聚焦与 Esc 焦点恢复、完成/降级/失败/收尾卡、多卡追问聚焦、键盘导航、断连恢复、深/浅色、1440/640/390px（0 横向溢出）、深浅色 WCAG AA 对比度（含主按钮与阶段完成节点）、减少动态效果、57 卡压测（零布局抖动 CLS = 0）。
+- `npm test`：语法检查 + 机器架构门禁（`arch-check`）+ 72 个单测全部通过（覆盖契约、配置原子落盘与回滚、会话分析、提示词与触发、看门狗/O3 收口/多轮追问/状态存储、HTTP 信任围栏与 400/413 边界、客户端存储与打包器冲突校验、流水线全链路）。
+- `npm run audit:paths`、`npm run check:sanitize` 与 `npm pack --dry-run`：通过（0 hits，零 runtime/dev 依赖，21 文件）。
+- Playwright + Chromium 实机交互与视觉巡检：空阵容、空目录、取证排序/锁定/搜索、保存失败防轮询回滚与重试、单/多/零会话绑定、运行中双锁与灾备、收尾安全聚焦与 Esc 焦点恢复、完成/降级/失败/收尾卡、多卡追问聚焦、键盘导航、断连恢复、深/浅色、1440/640/390px（0 横向溢出）、深浅色 WCAG AA 对比度（含主按钮与阶段完成节点）、减少动态效果、57 卡压测（57.5 fps / p95 16.8ms / CLS = 0）。
 
 ## [0.2.1] - 2026-11-29
 
