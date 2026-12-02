@@ -135,7 +135,7 @@ Open Settings → DSH Expert Panel → Settings and pick at least one evidence e
 ```bash
 npm install
 npm run build:client  # regenerate client.js after editing lib/contracts.js or src/client/* (zero deps)
-npm test              # syntax + architecture gate (arch-check) + 66 contract/engine/store/HTTP/client tests
+npm test              # syntax + architecture gate (arch-check) + 72 contract/engine/store/HTTP/client tests
 npm run audit:paths   # local absolute-path gate
 npm run check:sanitize
 ```

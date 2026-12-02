@@ -139,7 +139,7 @@ dsh plugin --profile web add .
 ```bash
 npm install
 npm run build:client  # 修改 lib/contracts.js 或 src/client/* 后重生成 client.js（零外部依赖）
-npm test              # 语法检查 + 架构门禁 (arch-check) + 66 个契约/引擎/存储/HTTP/前端逻辑单测
+npm test              # 语法检查 + 架构门禁 (arch-check) + 72 个契约/引擎/存储/HTTP/前端逻辑单测
 npm run audit:paths   # 本地绝对路径门禁
 npm run check:sanitize
 ```
