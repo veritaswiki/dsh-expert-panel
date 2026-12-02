@@ -12,7 +12,7 @@
 
 DSH 专家团是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的插件。它不是“再问几个模型”，而是一条固定的三阶段流水线：多位专家并行取证、互审官逐条挑刺、终裁专家收口定稿。每次召唤都受步数与有效工时双重预算保护，保证拿到结论，而不是跑满预算后交白卷。
 
-当前仓库 `main` 为 **0.3.0**；npm 上最新稳定版仍是 **0.2.1**，`v0.3.0` 会在验收后单独发布。
+当前发布版本为 **0.3.0**；安装：`dsh plugin --profile web add dsh-expert-panel`。
 
 ![DSH 专家团运行页](assets/screenshots/overview.png)
 
@@ -124,6 +124,14 @@ cd dsh-expert-panel
 dsh plugin --profile web add .
 ```
 
+### 方式 C：npm 包
+
+```bash
+dsh plugin --profile web add dsh-expert-panel
+```
+
+> npm 包版本为 `dsh-expert-panel@0.3.0`；如果 registry 尚未同步，可先用上面的 GitHub spec 或本地路径。
+
 ### 手动组合
 
 在 profile 的 `cordis.patch.yml` 里以 `- insert:` 行挂载：
@@ -141,7 +149,7 @@ dsh plugin --profile web add .
 
 打开「设置 → DSH 专家团 → 设置」，用模型下拉（宿主模型目录）至少选一位取证专家；终裁 / 互审 / 日常主力三处同理。没配之前 `/expert` 只会回一句「还没有配置阵容」，不会调用任何模型。只想先看目录可以执行 `/expert routes`。
 
-> npm 上已有 0.2.1 稳定版；本仓库 `main` 为 0.3.0。安装时优先用 GitHub spec 或本地路径；`v0.3.0` 发布后 npm 版本会同步。
+> npm 包版本为 `dsh-expert-panel@0.3.0`；如果 registry 尚未同步，可先用 GitHub spec 或本地路径。
 
 ## 配置
 
@@ -237,7 +245,7 @@ npm run audit:paths   # 本地绝对路径门禁
 npm run check:sanitize
 ```
 
-UI 验证使用 Playwright + Chromium 挂载真实 `client.js` 与模拟宿主接口，覆盖空阵容、空目录、设置同步与失败重试、运行中双锁与灾备、收尾二次确认、完成/降级/失败/收尾卡、多卡追问、断连恢复、键盘导航、深浅色 WCAG AA 对比度计算、390px 手机、减少动态效果以及 57 卡滚动与切换帧率/CLS 压测。
+UI 验证使用本地浏览器 harness（真实 `client.js` + 模拟宿主接口）与 Chromium，覆盖空阵容、空目录、设置同步与失败重试、运行中双锁与灾备、收尾二次确认、完成/降级/失败/收尾卡、多卡追问、断连恢复、键盘导航、深浅色 WCAG AA 对比度计算、390px 手机、减少动态效果，以及 57 卡滚动/切换压测（本地 scratch harness，不随包发布）。
 
 ## 兼容性与已知限制
 

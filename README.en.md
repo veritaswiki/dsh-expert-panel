@@ -12,7 +12,7 @@
 
 DSH Expert Panel is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin. It is not "ask a few more models." It is a fixed three-stage pipeline: several experts gather evidence in parallel, a reviewer challenges every claim, and an arbiter closes with a verdict. Every summon is protected by step and active-work budgets so it reaches a conclusion instead of burning the budget and returning nothing.
 
-The repository's `main` branch is **0.3.0**; the latest stable npm release is still **0.2.1**. `v0.3.0` will be published separately after acceptance.
+The current release is **0.3.0**; install with `dsh plugin --profile web add dsh-expert-panel`.
 
 ![DSH Expert Panel run view](assets/screenshots/overview.png)
 
@@ -124,6 +124,14 @@ cd dsh-expert-panel
 dsh plugin --profile web add .
 ```
 
+### Option C: npm package
+
+```bash
+dsh plugin --profile web add dsh-expert-panel
+```
+
+> The npm package is `dsh-expert-panel@0.3.0`; if the registry has not synced yet, use the GitHub spec or a local path above.
+
 ### Manual composition
 
 Insert it in the profile's `cordis.patch.yml`:
@@ -141,7 +149,7 @@ Insert it in the profile's `cordis.patch.yml`:
 
 Open **Settings → DSH Expert Panel → Settings** and select at least one evidence expert from the model dropdown (the host model catalog). Do the same for the arbiter, reviewer, and daily main model if needed. Until a roster exists, `/expert` only returns "no roster configured" and calls no model. To inspect the catalog first, run `/expert routes`.
 
-> npm already has the stable 0.2.1 release; this repository's `main` is 0.3.0. Prefer the GitHub spec or a local path when installing; npm will catch up when `v0.3.0` is published.
+> The npm package is `dsh-expert-panel@0.3.0`; if the registry has not synced yet, use the GitHub spec or a local path above.
 
 ## Configuration
 
@@ -237,7 +245,7 @@ npm run audit:paths   # local absolute-path gate
 npm run check:sanitize
 ```
 
-UI verification mounts the real `client.js` with Playwright + Chromium and a simulated host API, covering empty roster, empty catalog, settings sync and retry, live dual locks and failover, wrap-up confirmation, completed/degraded/failed/wrapped cards, multi-card follow-ups, disconnect recovery, keyboard navigation, light/dark WCAG AA contrast calculations, 390px phones, reduced motion, and 57-card scroll/switch frame-rate and CLS stress tests.
+UI verification uses a local browser harness (real `client.js` + simulated host API) and Chromium, covering empty roster, empty catalog, settings sync and retry, live dual locks and failover, wrap-up confirmation, completed/degraded/failed/wrapped cards, multi-card follow-ups, disconnect recovery, keyboard navigation, light/dark WCAG AA contrast calculations, 390px phones, reduced motion, and a 57-card scroll/switch stress pass (local scratch harness, not shipped).
 
 ## Compatibility and limitations
 

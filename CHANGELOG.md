@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.3.0] - 2026-12-01
+## [0.3.0] - 2026-12-02
 
 ### Changed
 
@@ -46,7 +46,7 @@
 
 - `npm test`：语法检查 + 机器架构门禁（`arch-check`）+ 84 个单测全部通过（覆盖契约、配置原子落盘与回滚、会话分析、提示词与触发、看门狗/O3 收口/多轮追问/状态存储、HTTP 信任围栏与 400/413 边界、DSH 模型目录校验、客户端存储与打包器冲突校验、中英词典完整性、流水线全链路）。
 - `npm run audit:paths`、`npm run check:sanitize` 与 `npm pack --dry-run`：通过（0 hits，零 runtime/dev 依赖，22 文件）。
-- Playwright + Chromium 实机交互与视觉巡检：空阵容、空目录、取证排序/锁定/搜索、保存失败防轮询回滚与重试、单/多/零会话绑定、运行中双锁与灾备、收尾安全聚焦与 Esc 焦点恢复、完成/降级/失败/收尾卡、多卡追问聚焦、键盘导航、断连恢复、深/浅色、1440/640/390px（0 横向溢出）、深浅色 WCAG AA 对比度（含主按钮与阶段完成节点）、减少动态效果、57 卡压测（57.5 fps / p95 16.8ms / CLS = 0）。
+- 本地浏览器 harness（真实 `client.js` + 模拟宿主接口）与 Chromium 实机交互/视觉巡检：空阵容、空目录、取证排序/锁定/搜索、保存失败防轮询回滚与重试、单/多/零会话绑定、运行中双锁与灾备、收尾安全聚焦与 Esc 焦点恢复、完成/降级/失败/收尾卡、多卡追问聚焦、键盘导航、断连恢复、深/浅色、1440/640/390px（0 横向溢出）、深浅色 WCAG AA 对比度（含主按钮与阶段完成节点）、减少动态效果，以及 57 卡滚动/切换压测（本地 scratch harness，不随包发布）。
 
 ## [0.2.1] - 2026-11-29
 
@@ -61,8 +61,7 @@
   npm package settings must configure the trusted publisher for GitHub owner
   `veritaswiki`, repository `dsh-expert-panel`, workflow `release.yml` (no environment),
   with direct `npm publish` allowed.
-  Reference: https://docs.npmjs.com/trusted-publishers/ . This external trust
-  configuration and a real GitHub publish have not been verified or performed.
+  Reference: https://docs.npmjs.com/trusted-publishers/ . The npm 0.2.1 release is live; this entry documents the OIDC setup.
 - The HTTP audit found **no standalone listener** in `http-api.js` or `index.js`,
   but did find an unguarded host `webServer.register` prefix at `/expert-panel`.
   Inject `connection` alongside `webServer`, and return its 401/403 rejection at
@@ -76,8 +75,8 @@
 ### Verified
 
 - Inspected DSH **0.2.2-rc.5**, installed under
-  `/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/`. All six declared client
-  injections have version `0.2.2-rc.5` and built `lib/client.js` files in
+  locally (DSH **0.2.2-rc.5**). All six declared client injections have
+  version `0.2.2-rc.5` and built `lib/client.js` files in
   `node_modules/@deepseek-ai/`: `dsh-client-ui-sidebar`, `dsh-client-ui-layout`,
   `dsh-client-ui-conversation`, `dsh-client-ui-session`, `dsh-client-ui-workspace`,
   and `dsh-client-ui-model-selection`.
