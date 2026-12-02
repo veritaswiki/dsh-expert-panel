@@ -19,6 +19,7 @@ This plugin has an explicit **axiom** and a short list of **safety invariants**.
 ```bash
 npm run build:client  # regenerate client.js when editing lib/contracts.js or src/client/*
 npm test              # syntax check + architecture gate + all unit tests
+npm run audit:paths   # local absolute-path gate
 npm run check:sanitize
 ```
 
@@ -26,7 +27,7 @@ npm run check:sanitize
 
 - **Layer 0 (`lib/contracts.js`)**: Pure isomorphic contracts shared by Node and Web — zero Node built-ins, zero DOM globals.
 - **Layer 1 (`lib/config-store.js`, `lib/session-analytics.js`)**: Schemastery `Config`, atomic settings persistence, session event analytics & projection cache.
-- **Layer 2 (`lib/prompts.js`, `lib/run-store.js`)**: Prompt/dispatch templates & single owner of all mutable runtime state (`RunStore`).
+- **Layer 2 (`lib/model-catalog.js`, `lib/prompts.js`, `lib/run-store.js`)**: DSH model-catalog mirror and route validation, prompt/dispatch templates, and the single owner of all mutable runtime state (`RunStore`).
 - **Layer 3 (`lib/expert-engine.js`)**: Child guards, active-work watchdog, O3 wrap-up, bounded failover, and 3-stage pipeline engine.
 - **Entry Adapters (`http-api.js`, `index.js`)**: Thin HTTP trust-fenced router and Cordis plugin composition root.
 - **Client Modules (`src/client/*` + `src/client/panel.css`)**: Modular web UI assembled deterministically into `client.js` with zero third-party build tools (`npm run build:client`).

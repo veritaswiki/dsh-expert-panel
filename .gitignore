@@ -7,3 +7,7 @@ node_modules/
 .codex/
 .staging/
 coverage/
+
+# Local Amp workspace state (review artifacts, portals, scratch)
+.amp/in/
+.amp/portals/
