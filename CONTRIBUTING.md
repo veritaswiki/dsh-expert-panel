@@ -17,17 +17,29 @@ This plugin has an explicit **axiom** and a short list of **safety invariants**.
 ## Before opening a PR
 
 ```bash
-npm test          # syntax check + pipeline unit tests
+npm run build:client  # regenerate client.js when editing lib/contracts.js or src/client/*
+npm test              # syntax check + architecture gate + all unit tests
+npm run check:sanitize
 ```
+
+## Architecture boundaries (machine-enforced by `scripts/arch-check.mjs`)
+
+- **Layer 0 (`lib/contracts.js`)**: Pure isomorphic contracts shared by Node and Web — zero Node built-ins, zero DOM globals.
+- **Layer 1 (`lib/config-store.js`, `lib/session-analytics.js`)**: Schemastery `Config`, atomic settings persistence, session event analytics & projection cache.
+- **Layer 2 (`lib/prompts.js`, `lib/run-store.js`)**: Prompt/dispatch templates & single owner of all mutable runtime state (`RunStore`).
+- **Layer 3 (`lib/expert-engine.js`)**: Child guards, active-work watchdog, O3 wrap-up, bounded failover, and 3-stage pipeline engine.
+- **Entry Adapters (`http-api.js`, `index.js`)**: Thin HTTP trust-fenced router and Cordis plugin composition root.
+- **Client Modules (`src/client/*` + `src/client/panel.css`)**: Modular web UI assembled deterministically into `client.js` with zero third-party build tools (`npm run build:client`).
 
 ## What gets rejected
 
 - A new feature that only adds narrative ("looks like collaboration") without changing what the dispatch says.
 - Anything that runs a background timer, listens to global session events, or writes state while no one summoned the panel.
 - A new HTTP action that starts subagents or mutates session state without going through `consult_expert_panel` or `/expert`.
+- Direct edits to generated `client.js`, circular dependencies, or duplicating constants outside `lib/contracts.js`.
 
 ## Style
 
-- ESM only (`"type": "module"`), no build step.
-- Host and client halves stay dependency-free beyond what DSH injects.
-- Keep the design tokens in `client.js` (`EP_CSS`) at 5 font sizes / 8 spacing steps / 3 radii / 4 accents.
+- ESM only (`"type": "module"`), zero runtime and zero dev dependencies.
+- Host and client halves stay dependency-free beyond what DSH injects; `client.js` is assembled via the built-in zero-dep `scripts/build-client.mjs`.
+- Keep the design tokens in `src/client/panel.css` at 5 font sizes / 8 spacing steps / 3 radii / 4 accents.

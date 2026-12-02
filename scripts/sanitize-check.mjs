@@ -43,6 +43,7 @@ const NEEDLES = [
 
 function walk(dir, out = [], backups = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '.git') continue;
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
       walk(join(dir, entry.name), out, backups);

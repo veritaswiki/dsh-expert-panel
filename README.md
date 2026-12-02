@@ -138,10 +138,13 @@ dsh plugin --profile web add .
 
 ```bash
 npm install
-npm test              # 语法检查 + 38 个流水线/HTTP/设置/运行聚合单测
+npm run build:client  # 修改 lib/contracts.js 或 src/client/* 后重生成 client.js（零外部依赖）
+npm test              # 语法检查 + 架构门禁 (arch-check) + 72 个契约/引擎/存储/HTTP/前端逻辑单测
 npm run audit:paths   # 本地绝对路径门禁
-node scripts/sanitize-check.mjs
+npm run check:sanitize
 ```
+
+代码库采用分层无环架构（`lib/contracts.js` 纯同构领域契约 → `lib/config-store.js` & `lib/session-analytics.js` → `lib/prompts.js` & `lib/run-store.js` → `lib/expert-engine.js` → `http-api.js` / `index.js`；前端源码拆分在 `src/client/*` + `src/client/panel.css`，由 `scripts/build-client.mjs` 确定性拼装为 `client.js`），并由 `scripts/arch-check.mjs` 在 `npm test` 与 CI 中自动防回归。
 
 UI 验证使用 Playwright + Chromium 挂载真实 `client.js` 与模拟宿主接口，覆盖空阵容、空目录、设置同步与失败重试、运行中双锁与灾备、收尾二次确认、完成/降级/失败/收尾卡、多卡追问、断连恢复、键盘导航、深浅色 WCAG AA 对比度计算、390px 手机、减少动态效果以及 57 卡滚动与切换帧率/CLS 压测。
 
@@ -152,7 +155,7 @@ UI 验证使用 Playwright + Chromium 挂载真实 `client.js` 与模拟宿主�
 - **跨模型延迟明显。** 流程是「并行取证 → 串行互审 → 终裁」，端到端通常要几十秒到几分钟；到步数 / 时间预算上限会被强制收口，拿到的是阶段性结论。
 - **不替代 diff 级代码评审。** 它产出的是根因裁决与《裁决与后续工作部署指派单》，不是逐行 patch 审阅；落地改动仍须由人或主力模型逐行核对。
 - **模型下拉依赖宿主的模型选择包。** 宿主目录没返回模型时只会显示降级提示 +「重新加载模型目录」，不会退回手填。
-- **必须自己配阵容，插件不预置模型。** `panelists` 与 `finalExpert` 都留空时，`/expert` 会直接返回「去设置页配置阵容」的提示、`consult_expert_panel` 抛同一句提示、system prompt 顶部也会注入同样的警告——不会拿任何隐式默认模型跑。只配一位取证专家时，这一位同时充当取证 / 互审 / 终裁。
+- **必须自己配阵容，插件不预置模型。** `panelists` 留空时，`/expert` 会直接返回「去设置页配置阵容」的提示、`consult_expert_panel` 抛同一句提示、system prompt 顶部也会注入同样的警告——不会拿任何隐式默认模型跑。只配一位取证专家时，这一位同时充当取证 / 互审 / 终裁。
 
 ## 十、许可证
 
